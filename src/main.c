@@ -527,7 +527,7 @@ static void UpdateHeaderAndStatus(void) {
     if (g_hStatus) {
         if (g_current_page == PAGE_VOCAB) {
             swprintf(status_text, 256,
-                L"  題庫總單字：%d 字   |   \x2665 不太會的單字：%d 字   |   提示：可搜尋 B1 / B2 / C1 / T600",
+                L"  題庫總單字：%d 字   |   \x2665 不太會的單字：%d 字   |   提示：可搜尋中英文關鍵字或 CEFR 等級 (A1~C2)",
                 g_vocab.count, fav_count);
         } else {
             char summary_utf8[200];
