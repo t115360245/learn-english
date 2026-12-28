@@ -19,8 +19,34 @@
 /* 靜態旗標：確保亂數種子僅在首次抽題時初始化一次 */
 static int s_rng_initialized = 0;
 
-/* 產生等級 0 的初始全底線字數提示，例如 "_ _ _ _ _ _  (6 字母)" */
-static void BuildInitialUnderscoreHint(const char* word, char* out_buf, int buf_size) {
+/* 判斷是否為需原樣保留的分隔字元（空白與連字號不以底線遮蔽） */
+static int IsDisplayPassthroughChar(char c) {
+    return (c == ' ' || c == '-');
+}
+
+/*
+ * 依據提示等級判斷第 index 個字元是否應揭露：
+ * - level 0：全部遮蔽為底線
+ * - level 1：顯示字首字母（單字總長度 >= 4 時同時顯示字尾）
+ * - level 2：顯示字首、字尾以及所有偶數索引 (index % 2 == 0) 字母
+ */
+static int ShouldRevealChar(int index, int len, int hint_level) {
+    switch (hint_level) {
+        case 0:
+            return 0;
+        case 1:
+            return (index == 0 || (len >= 4 && index == len - 1));
+        case 2:
+        default:
+            return (index == 0 || index == len - 1 || (index % 2 == 0));
+    }
+}
+
+/*
+ * 依據提示等級產生遮罩提示字串（課堂技術：函式模組化、switch-case 狀態切換）
+ * 連字號 '-' 與空白 ' ' 會原樣顯示且不計入字母數量，提升使用者輸入體驗。
+ */
+static void BuildMaskedHint(const char* word, int hint_level, char* out_buf, int buf_size) {
     int len = 0;
     int pos = 0;
     int letter_count = 0;
@@ -35,13 +61,16 @@ static void BuildInitialUnderscoreHint(const char* word, char* out_buf, int buf_
         if (i > 0 && pos < buf_size - 1) {
             out_buf[pos++] = ' ';
         }
-        if (pos < buf_size - 1) {
-            if (word[i] == ' ' || word[i] == '-') {
-                out_buf[pos++] = word[i];
-            } else {
-                out_buf[pos++] = '_';
-                letter_count++;
-            }
+        if (pos >= buf_size - 1) {
+            break;
+        }
+
+        if (IsDisplayPassthroughChar(word[i])) {
+            /* 連字號 '-' 與空白原樣顯示，不以底線遮蔽、不計入字母數 */
+            out_buf[pos++] = word[i];
+        } else {
+            out_buf[pos++] = ShouldRevealChar(i, len, hint_level) ? word[i] : '_';
+            letter_count++;
         }
     }
     out_buf[pos] = '\0';
@@ -115,8 +144,9 @@ int QuizSpell_Generate(
     out_question->hint_level = 0;
 
     /* 產生等級 0 的初始底線提示字串 */
-    BuildInitialUnderscoreHint(
+    BuildMaskedHint(
         list->words[selected_index].english,
+        0,
         out_question->hint_masked,
         (int)sizeof(out_question->hint_masked)
     );
@@ -124,12 +154,44 @@ int QuizSpell_Generate(
     return 1;
 }
 
+/*
+ * 推進拼字提示等級 (0 -> 1 -> 2，達等級 2 後維持在 2)
+ * 使用 switch-case 控制狀態切換並更新 inout_question->hint_masked。
+ */
 void QuizSpell_NextHint(
     const VocabList* list,
     SpellQuestion*   inout_question
 ) {
-    (void)list;
-    (void)inout_question;
+    const char* target_word = NULL;
+
+    if (!list || !inout_question) {
+        return;
+    }
+    if (inout_question->target_word_index < 0 || inout_question->target_word_index >= list->count) {
+        return;
+    }
+
+    /* 狀態機切換提示等級：0 -> 1 -> 2，達上限 2 後保持不變 */
+    switch (inout_question->hint_level) {
+        case 0:
+            inout_question->hint_level = 1;
+            break;
+        case 1:
+            inout_question->hint_level = 2;
+            break;
+        case 2:
+        default:
+            inout_question->hint_level = 2;
+            break;
+    }
+
+    target_word = list->words[inout_question->target_word_index].english;
+    BuildMaskedHint(
+        target_word,
+        inout_question->hint_level,
+        inout_question->hint_masked,
+        (int)sizeof(inout_question->hint_masked)
+    );
 }
 
 /* 判斷是否為需略過的空白字元 */
