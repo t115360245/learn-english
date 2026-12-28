@@ -243,15 +243,53 @@ void VocabBank_FormatRow(
              heart_icon, word->english, word->pos, word->chinese);
 }
 
+/*
+ * 二分搜尋法 (Binary Search)：在已按英文字母 A-Z 排序的索引陣列中精確尋找目標英文單字
+ * 課堂技術：Struct 結構指標 (const VocabList*)、陣列 (sorted_indices[])、while 迴圈
+ * 演算法說明：
+ * 1. 前提：sorted_indices[0 .. count-1] 須已依英文單字 A-Z 排序完成
+ * 2. 每次取搜尋區間中央位置 mid = left + (right - left) / 2 (避免整數溢位)
+ * 3. 以不分大小寫方式比較 list->words[sorted_indices[mid]].english 與 target_english
+ *    - 相等：回傳該單字在 VocabList 中的原始索引 word_idx
+ *    - 中央字較小：排除左半部，left = mid + 1
+ *    - 中央字較大：排除右半部，right = mid - 1
+ * 4. 找不到則回傳 -1
+ * 時間複雜度：O(log n)
+ */
 int VocabBank_BinarySearchExact(
     const VocabList* list,
     const int        sorted_indices[],
     int              count,
     const char*      target_english
 ) {
-    (void)list;
-    (void)sorted_indices;
-    (void)count;
-    (void)target_english;
+    int left, right;
+
+    /* 防呆檢查：避免空指標、空陣列或空字串 */
+    if (!list || !sorted_indices || count <= 0 || !target_english || target_english[0] == '\0') {
+        return -1;
+    }
+
+    left = 0;
+    right = count - 1;
+
+    while (left <= right) {
+        int mid = left + (right - left) / 2;
+        int word_idx = sorted_indices[mid];
+        int cmp;
+
+        if (word_idx < 0 || word_idx >= list->count) {
+            return -1;
+        }
+
+        cmp = compare_case_insensitive(list->words[word_idx].english, target_english);
+        if (cmp == 0) {
+            return word_idx;
+        } else if (cmp < 0) {
+            left = mid + 1;
+        } else {
+            right = mid - 1;
+        }
+    }
+
     return -1;
 }
