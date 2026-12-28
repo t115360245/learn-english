@@ -3,8 +3,10 @@
 #endif
 #include <windows.h>
 #include <commctrl.h>
+#include <sapi.h>
 #include <stdio.h>
 #include <string.h>
+#pragma comment(lib, "sapi.lib")
 #include "common.h"
 #include "favorite.h"
 #include "vocab_bank.h"
@@ -81,7 +83,8 @@ enum {
     /* 功能 4：看中文拼英文控制項 */
     ID_SPELL_INPUT = 4001,
     ID_SPELL_HINT,
-    ID_SPELL_SUBMIT
+    ID_SPELL_SUBMIT,
+    ID_SPELL_SPEAK
 };
 
 /* 應用程式頁面列舉 */
@@ -173,6 +176,8 @@ static HWND g_hChoiceOpts[CHOICE_COUNT] = { NULL, NULL, NULL, NULL };
 static HWND g_hSpellInput               = NULL;
 static HWND g_hSpellHint                = NULL;
 static HWND g_hSpellSubmit              = NULL;
+static HWND g_hSpellSpeak               = NULL;
+static ISpVoice* g_pTtsVoice            = NULL;
 
 /* 依目前螢幕 DPI 等比換算實體像素 (96 DPI 為基準) */
 static int S(int px) {
@@ -291,6 +296,78 @@ static void CleanupGdiResources(void) {
     if (g_brushBg)   DeleteObject(g_brushBg);
     if (g_brushCard) DeleteObject(g_brushCard);
     if (g_brushHdr)  DeleteObject(g_brushHdr);
+}
+
+/* 釋放 Windows SAPI 語音物件資源 */
+static void CleanupTtsVoice(void) {
+    if (g_pTtsVoice) {
+        g_pTtsVoice->lpVtbl->Release(g_pTtsVoice);
+        g_pTtsVoice = NULL;
+    }
+}
+
+/* 使用 Windows 內建 SAPI 非同步朗讀英文單字發音（不阻塞視窗操作、離線可用） */
+static void SpeakEnglishWord(const char* word_utf8) {
+    wchar_t word_w[MAX_ENG_LEN];
+    wchar_t xml_buf[MAX_ENG_LEN * 6 + 64];
+    size_t src_i = 0;
+    size_t dst_i = 0;
+    const wchar_t* prefix = L"<lang langid=\"409\">";
+    const wchar_t* suffix = L"</lang>";
+    size_t max_dst = (sizeof(xml_buf) / sizeof(xml_buf[0])) - 16;
+
+    if (!word_utf8 || word_utf8[0] == '\0') {
+        return;
+    }
+
+    if (!g_pTtsVoice) {
+        HRESULT hr = CoCreateInstance(
+            &CLSID_SpVoice,
+            NULL,
+            CLSCTX_ALL,
+            &IID_ISpVoice,
+            (void**)&g_pTtsVoice
+        );
+        if (FAILED(hr) || !g_pTtsVoice) {
+            g_pTtsVoice = NULL;
+            return;
+        }
+    }
+
+    Utf8ToWide(word_utf8, word_w, MAX_ENG_LEN);
+
+    /* 包裝 SAPI XML 英文語系標籤並跳脫特殊字元 */
+    wcscpy(xml_buf, prefix);
+    dst_i = wcslen(xml_buf);
+    for (src_i = 0; word_w[src_i] != L'\0' && dst_i + 8 < max_dst; ++src_i) {
+        wchar_t c = word_w[src_i];
+        if (c == L'&') {
+            wcscpy(xml_buf + dst_i, L"&amp;");
+            dst_i += 5;
+        } else if (c == L'<') {
+            wcscpy(xml_buf + dst_i, L"&lt;");
+            dst_i += 4;
+        } else if (c == L'>') {
+            wcscpy(xml_buf + dst_i, L"&gt;");
+            dst_i += 4;
+        } else if (c == L'"') {
+            wcscpy(xml_buf + dst_i, L"&quot;");
+            dst_i += 6;
+        } else if (c == L'\'') {
+            wcscpy(xml_buf + dst_i, L"&apos;");
+            dst_i += 6;
+        } else {
+            xml_buf[dst_i++] = c;
+        }
+    }
+    wcscpy(xml_buf + dst_i, suffix);
+
+    g_pTtsVoice->lpVtbl->Speak(
+        g_pTtsVoice,
+        xml_buf,
+        SPF_ASYNC | SPF_PURGEBEFORESPEAK | SPF_IS_XML,
+        NULL
+    );
 }
 
 /* 切換真無邊框全螢幕 (F11 / 右上角按鈕) 與一般可縮放視窗 */
@@ -472,6 +549,17 @@ static void LayoutControls(HWND hwnd) {
         MoveWindow(g_hSpellHint,   cardL + inPad + inputW + S(14), spellY, hintW, spellH, TRUE);
         MoveWindow(g_hSpellSubmit, cardL + inPad + inputW + S(14) + hintW + S(14), spellY, subW, spellH, TRUE);
 
+        /* 功能 4：題目框內中文旁的英文發音按鈕 */
+        if (g_hSpellSpeak) {
+            int midY   = (g_rcPromptBox.top + g_rcPromptBox.bottom) / 2;
+            int speakW = S(104);
+            int speakH = S(36);
+            int speakX = g_rcPromptBox.right - S(20) - speakW;
+            int speakY = g_rcPromptBox.top + ((midY + S(2) - g_rcPromptBox.top) - speakH) / 2;
+            if (speakY < g_rcPromptBox.top + S(8)) speakY = g_rcPromptBox.top + S(8);
+            MoveWindow(g_hSpellSpeak, speakX, speakY, speakW, speakH, TRUE);
+        }
+
         /* 右下角下一題按鈕 */
         MoveWindow(g_hQuizNext,
             cardR - inPad - nextW,
@@ -605,6 +693,7 @@ static void LoadNextSpellQuestion(HWND hwnd) {
         ShowWindow(g_hSpellInput,  SW_SHOW);
         ShowWindow(g_hSpellHint,   SW_SHOW);
         ShowWindow(g_hSpellSubmit, SW_SHOW);
+        ShowWindow(g_hSpellSpeak,  SW_SHOW);
         ShowWindow(g_hQuizHeart,   SW_SHOW);
         ShowWindow(g_hQuizNext,    SW_SHOW);
         InvalidateRect(g_hQuizHeart, NULL, TRUE);
@@ -613,6 +702,7 @@ static void LoadNextSpellQuestion(HWND hwnd) {
         ShowWindow(g_hSpellInput,  SW_HIDE);
         ShowWindow(g_hSpellHint,   SW_HIDE);
         ShowWindow(g_hSpellSubmit, SW_HIDE);
+        ShowWindow(g_hSpellSpeak,  SW_HIDE);
         ShowWindow(g_hQuizHeart,   SW_HIDE);
         ShowWindow(g_hQuizNext,    SW_HIDE);
     }
@@ -795,6 +885,7 @@ static void HideAllQuizControls(void) {
     ShowWindow(g_hSpellInput,  SW_HIDE);
     ShowWindow(g_hSpellHint,   SW_HIDE);
     ShowWindow(g_hSpellSubmit, SW_HIDE);
+    ShowWindow(g_hSpellSpeak,  SW_HIDE);
 }
 
 /* 判斷指定導覽按鈕是否為目前啟用中分頁 */
@@ -901,6 +992,14 @@ static void DrawOwnerButton(const DRAWITEMSTRUCT* dis) {
         border_clr = CLR_AMBER;
         text_clr   = CLR_AMBER;
         use_font   = g_fontNormal;
+        GetWindowTextW(dis->hwndItem, text, 280);
+    } else if (id == ID_SPELL_SPEAK) {
+        parent_bg  = CreateSolidBrush(CLR_SUBCARD_BG);
+        own_bg     = 1;
+        fill_clr   = RGB(239, 246, 255);
+        border_clr = CLR_PRIMARY;
+        text_clr   = CLR_PRIMARY_DARK;
+        use_font   = g_fontSmall;
         GetWindowTextW(dis->hwndItem, text, 280);
     } else if (id >= ID_CHOICE_OPT_0 && id <= ID_CHOICE_OPT_3) {
         int opt_idx = (int)(id - ID_CHOICE_OPT_0);
@@ -1112,6 +1211,10 @@ static void CreateLayoutControls(HWND hwnd) {
     g_hSpellSubmit = CreateWindowW(L"BUTTON", L"\x2714 送出答案",
         WS_CHILD | BS_OWNERDRAW,
         0, 0, 140, 44, hwnd, (HMENU)(INT_PTR)ID_SPELL_SUBMIT, hInst, NULL);
+
+    g_hSpellSpeak = CreateWindowW(L"BUTTON", L"\xD83D\xDD0A 發音",
+        WS_CHILD | BS_OWNERDRAW,
+        0, 0, 104, 36, hwnd, (HMENU)(INT_PTR)ID_SPELL_SPEAK, hInst, NULL);
 
     g_hQuizNext = CreateWindowW(L"BUTTON", L"下一題  \x2192",
         WS_CHILD | BS_OWNERDRAW,
@@ -1335,7 +1438,7 @@ static void PaintSpellingQuizPage(HDC hdc) {
     {
         RECT rcBox    = g_rcPromptBox;
         int  midY     = (rcBox.top + rcBox.bottom) / 2;
-        RECT rcPrompt = { rcBox.left + S(20), rcBox.top + S(10), rcBox.right - S(20), midY + S(2) };
+        RECT rcPrompt = { rcBox.left + S(132), rcBox.top + S(10), rcBox.right - S(132), midY + S(2) };
         RECT rcHint   = { rcBox.left + S(20), midY + S(4), rcBox.right - S(20), rcBox.bottom - S(10) };
         HBRUSH hBox   = CreateSolidBrush(CLR_SUBCARD_BG);
         HPEN   hPen   = CreatePen(PS_SOLID, 1, CLR_CARD_BORDER);
@@ -1605,6 +1708,15 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             InvalidateRect(g_hStatsWrong, NULL, TRUE);
             return 0;
 
+        case ID_SPELL_SPEAK:
+            if (g_spell_has_q &&
+                g_spell_q.target_word_index >= 0 &&
+                g_spell_q.target_word_index < g_vocab.count) {
+                SpeakEnglishWord(g_vocab.words[g_spell_q.target_word_index].english);
+                SetFocus(g_hSpellInput);
+            }
+            return 0;
+
         case ID_QUIZ_NEXT:
             if (g_current_page == PAGE_CHOICE_ENG_CHT || g_current_page == PAGE_CHOICE_CHT_ENG) {
                 LoadNextChoiceQuestion(hwnd);
@@ -1661,6 +1773,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
     }
 
     case WM_DESTROY:
+        CleanupTtsVoice();
         CleanupGdiResources();
         PostQuitMessage(0);
         return 0;
@@ -1681,6 +1794,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR lpCmdLin
     /* 第一時間啟用 Per-Monitor V2 HiDPI 感知，確保高解析度螢幕文字完全銳利 */
     EnableHiDpiAwareness();
     g_dpi = QueryWindowDpi(NULL);
+
+    /* 初始化 COM，供 Windows SAPI 英文語音朗讀使用 */
+    CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
 
     Favorite_LoadFromJson(&g_vocab, "data/toeic_words.json");
     QuizChoice_Init();
@@ -1735,5 +1851,6 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR lpCmdLin
         DispatchMessageW(&msg);
     }
 
+    CoUninitialize();
     return (int)msg.wParam;
 }
