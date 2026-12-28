@@ -1,11 +1,11 @@
 #ifndef COMMON_H
 #define COMMON_H
 
-#define MAX_WORDS       200
+#define MAX_WORDS       8000
 #define MAX_ENG_LEN     64
-#define MAX_POS_LEN     16
+#define MAX_POS_LEN     36
 #define MAX_CHT_LEN     128
-#define MAX_EX_LEN      256
+#define MAX_EX_LEN      384
 #define CHOICE_COUNT    4
 
 /* 多益單字資料結構 (課堂技術：Struct 結構體) */
