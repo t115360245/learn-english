@@ -62,13 +62,38 @@ void QuizStats_Record(QuizStats* stats, int word_index, int is_correct) {
     }
 }
 
+/*
+ * 計算正確率百分比 (0.0 ~ 100.0)
+ * 未作答或指標為 NULL 時回傳 0.0，避免除以零錯誤。
+ */
 double QuizStats_GetAccuracy(const QuizStats* stats) {
-    if (!stats || stats->total_answered <= 0) return 0.0;
-    return (double)stats->correct_count * 100.0 / (double)stats->total_answered;
+    if (!stats || stats->total_answered <= 0) {
+        return 0.0;
+    }
+    return ((double)stats->correct_count * 100.0) / (double)stats->total_answered;
 }
 
+/*
+ * 格式化輸出 UTF-8 統計摘要字串
+ * 格式："作答: %d 題 | 答對: %d | 答錯: %d | 正確率: %.1f%% | 連對: %d (最高 %d)"
+ */
 void QuizStats_FormatSummary(const QuizStats* stats, char* out_buf, int buf_size) {
-    if (!stats || !out_buf || buf_size <= 0) return;
-    snprintf(out_buf, (size_t)buf_size, "已作答: %d | 答對: %d",
-             stats->total_answered, stats->correct_count);
+    double accuracy = 0.0;
+
+    if (!stats || !out_buf || buf_size <= 0) {
+        return;
+    }
+
+    accuracy = QuizStats_GetAccuracy(stats);
+    snprintf(
+        out_buf,
+        (size_t)buf_size,
+        "作答: %d 題 | 答對: %d | 答錯: %d | 正確率: %.1f%% | 連對: %d (最高 %d)",
+        stats->total_answered,
+        stats->correct_count,
+        stats->wrong_count,
+        accuracy,
+        stats->current_streak,
+        stats->best_streak
+    );
 }
