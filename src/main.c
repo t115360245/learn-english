@@ -1421,11 +1421,10 @@ static void PaintMainWindow(HWND hwnd, HDC hdc) {
     SetBkMode(hdc, TRANSPARENT);
     SetTextColor(hdc, RGB(255, 255, 255));
     hOldFont = (HFONT)SelectObject(hdc, g_fontHeader);
-    TextOutW(hdc, S(24), S(16), L"TOEIC 多益單字練習 APP", 15);
-
-    SetTextColor(hdc, RGB(191, 219, 254));
-    SelectObject(hdc, g_fontSmall);
-    TextOutW(hdc, S(290), S(21), L"C 語言期末專題  |  Win32 HiDPI GUI + cJSON", 33);
+    {
+        const wchar_t* title = L"TOEIC 多益單字練習 APP";
+        TextOutW(hdc, S(24), S(16), title, (int)wcslen(title));
+    }
 
     /* 2. 中央內容白底卡片外框 */
     hBorderPen = CreatePen(PS_SOLID, 1, CLR_CARD_BORDER);
