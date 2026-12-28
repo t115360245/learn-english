@@ -14,14 +14,20 @@
 
 /*
  * [組長負責模組] src/main.c
- * 課外延伸技術一：Win32 API / GDI 圖形化視窗介面 (自訂字型、BS_OWNERDRAW 圓角按鈕與愛心按鈕、輸入框子類化)
+ * 課外延伸技術一：Win32 API / GDI 圖形化視窗介面
+ *   - Per-Monitor V2 HiDPI 銳利化縮放（解決高解析度螢幕文字模糊問題）
+ *   - 雙緩衝 GDI 繪製 (CreateCompatibleDC/Bitmap) 防縮放閃爍
+ *   - 響應式 WM_SIZE 動態排版、支援視窗最大化與 F11 真無邊框全螢幕切換
+ *   - BS_OWNERDRAW 自繪圓角按鈕、四選一綠紅回饋與右上角愛心 Icon 按鈕
  * 課外延伸技術二：串接 cJSON (透過 favorite.h 即時將右上角愛心收藏狀態寫回 JSON 檔)
  * 課堂技術應用：switch-case 頁面與事件狀態機、全域結構管理、指標與陣列
  */
 
-/* 視窗固定尺寸 */
-#define APP_WIN_WIDTH   940
-#define APP_WIN_HEIGHT  640
+/* 預設視窗邏輯尺寸 (96 DPI 基準，啟動時自動依螢幕 DPI 等比縮放) */
+#define BASE_WIN_WIDTH   1000
+#define BASE_WIN_HEIGHT  680
+#define MIN_WIN_WIDTH    860
+#define MIN_WIN_HEIGHT   580
 
 /* 配色常數 (清爽現代化學習介面配色) */
 #define CLR_BG_MAIN      RGB(244, 247, 251)
@@ -113,6 +119,21 @@ static int            g_spell_last_correct   = 0;
 static int            g_spell_last_word_idx  = -1;
 static WNDPROC        g_origSpellEditProc    = NULL;
 
+/* HiDPI 與全螢幕狀態 */
+static UINT            g_dpi           = 96;
+static int             g_is_fullscreen = 0;
+static WINDOWPLACEMENT g_wp_prev       = { sizeof(WINDOWPLACEMENT) };
+
+/* 動態計算之繪製區塊矩形 (於 LayoutControls 中更新，確保全螢幕與縮放皆對齊) */
+static RECT g_rcHeader      = { 0 };
+static RECT g_rcMainCard    = { 0 };
+static RECT g_rcVocabDetail = { 0 };
+static RECT g_rcPromptBox   = { 0 };
+static RECT g_rcFeedback    = { 0 };
+static RECT g_rcExample     = { 0 };
+static int  g_quiz_title_x  = 0;
+static int  g_quiz_title_y  = 0;
+
 /* GDI 字型與畫刷資源 */
 static HFONT  g_fontHeader = NULL;
 static HFONT  g_fontTitle  = NULL;
@@ -123,14 +144,15 @@ static HFONT  g_fontHeart  = NULL;
 static HFONT  g_fontMono   = NULL;
 static HBRUSH g_brushBg    = NULL;
 static HBRUSH g_brushCard  = NULL;
+static HBRUSH g_brushHdr   = NULL;
 
 /* 導覽列與狀態列控制項 */
-static HWND g_hNavVocab  = NULL;
-static HWND g_hNavEngCht = NULL;
-static HWND g_hNavChtEng = NULL;
-static HWND g_hNavSpell  = NULL;
-static HWND g_hNavFav    = NULL;
-static HWND g_hStatus    = NULL;
+static HWND g_hNavVocab      = NULL;
+static HWND g_hNavEngCht     = NULL;
+static HWND g_hNavChtEng     = NULL;
+static HWND g_hNavSpell      = NULL;
+static HWND g_hNavFav        = NULL;
+static HWND g_hStatus        = NULL;
 
 /* 功能 1：單字庫頁控制項 */
 static HWND g_hVocabSearchLbl = NULL;
@@ -152,6 +174,48 @@ static HWND g_hSpellInput               = NULL;
 static HWND g_hSpellHint                = NULL;
 static HWND g_hSpellSubmit              = NULL;
 
+/* 依目前螢幕 DPI 等比換算實體像素 (96 DPI 為基準) */
+static int S(int px) {
+    return MulDiv(px, (int)g_dpi, 96);
+}
+
+/* 啟用 Per-Monitor V2 HiDPI 感知，避免高解析度筆電螢幕顯示模糊 */
+static void EnableHiDpiAwareness(void) {
+    HMODULE hUser32 = GetModuleHandleW(L"user32.dll");
+    if (hUser32) {
+        typedef BOOL (WINAPI *PFN_SetProcessDpiAwarenessContext)(HANDLE);
+        PFN_SetProcessDpiAwarenessContext fnSetCtx =
+            (PFN_SetProcessDpiAwarenessContext)(void*)GetProcAddress(hUser32, "SetProcessDpiAwarenessContext");
+        if (fnSetCtx && fnSetCtx((HANDLE)(LONG_PTR)-4)) { /* DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 */
+            return;
+        }
+    }
+    SetProcessDPIAware();
+}
+
+/* 取得指定視窗所在螢幕之目前 DPI */
+static UINT QueryWindowDpi(HWND hwnd) {
+    HMODULE hUser32 = GetModuleHandleW(L"user32.dll");
+    if (hUser32 && hwnd) {
+        typedef UINT (WINAPI *PFN_GetDpiForWindow)(HWND);
+        PFN_GetDpiForWindow fnGetDpi =
+            (PFN_GetDpiForWindow)(void*)GetProcAddress(hUser32, "GetDpiForWindow");
+        if (fnGetDpi) {
+            UINT d = fnGetDpi(hwnd);
+            if (d >= 96) return d;
+        }
+    }
+    {
+        HDC hdc = GetDC(hwnd);
+        UINT d = 96;
+        if (hdc) {
+            d = (UINT)GetDeviceCaps(hdc, LOGPIXELSY);
+            ReleaseDC(hwnd, hdc);
+        }
+        return (d >= 96) ? d : 96;
+    }
+}
+
 /* UTF-8 char* 轉 Win32 Unicode wchar_t* */
 static void Utf8ToWide(const char* utf8, wchar_t* wide, int max_chars) {
     if (!wide || max_chars <= 0) return;
@@ -170,44 +234,269 @@ static void WideToUtf8(const wchar_t* wide, char* utf8, int max_bytes) {
     utf8[max_bytes - 1] = '\0';
 }
 
-/* 建立現代化微軟正黑體與等寬 GDI 字型與畫刷 */
-static void InitGdiResources(void) {
-    g_fontHeader = CreateFontW(22, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
+static void DestroyFonts(void) {
+    if (g_fontHeader) { DeleteObject(g_fontHeader); g_fontHeader = NULL; }
+    if (g_fontTitle)  { DeleteObject(g_fontTitle);  g_fontTitle  = NULL; }
+    if (g_fontSub)    { DeleteObject(g_fontSub);    g_fontSub    = NULL; }
+    if (g_fontNormal) { DeleteObject(g_fontNormal); g_fontNormal = NULL; }
+    if (g_fontSmall)  { DeleteObject(g_fontSmall);  g_fontSmall  = NULL; }
+    if (g_fontHeart)  { DeleteObject(g_fontHeart);  g_fontHeart  = NULL; }
+    if (g_fontMono)   { DeleteObject(g_fontMono);   g_fontMono   = NULL; }
+}
+
+/* 依目前 DPI 重建 ClearType 銳利字型 */
+static void CreateScaledFonts(void) {
+    DestroyFonts();
+    g_fontHeader = CreateFontW(-S(20), 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
         DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
         DEFAULT_PITCH | FF_SWISS, L"Microsoft JhengHei UI");
-    g_fontTitle = CreateFontW(28, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
+    g_fontTitle = CreateFontW(-S(28), 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
         DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
         DEFAULT_PITCH | FF_SWISS, L"Microsoft JhengHei UI");
-    g_fontSub = CreateFontW(18, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
+    g_fontSub = CreateFontW(-S(18), 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
         DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
         DEFAULT_PITCH | FF_SWISS, L"Microsoft JhengHei UI");
-    g_fontNormal = CreateFontW(16, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+    g_fontNormal = CreateFontW(-S(15), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
         DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
         DEFAULT_PITCH | FF_SWISS, L"Microsoft JhengHei UI");
-    g_fontSmall = CreateFontW(14, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+    g_fontSmall = CreateFontW(-S(13), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
         DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
         DEFAULT_PITCH | FF_SWISS, L"Microsoft JhengHei UI");
-    g_fontHeart = CreateFontW(22, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
+    g_fontHeart = CreateFontW(-S(22), 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
         DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
         DEFAULT_PITCH | FF_SWISS, L"Microsoft JhengHei UI");
-    g_fontMono = CreateFontW(22, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
+    g_fontMono = CreateFontW(-S(22), 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
         DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
         FIXED_PITCH | FF_MODERN, L"Consolas");
+}
 
+static void ApplyFontsToControls(void) {
+    if (g_hVocabSearchLbl) SendMessageW(g_hVocabSearchLbl, WM_SETFONT, (WPARAM)g_fontSmall,  TRUE);
+    if (g_hVocabSearch)    SendMessageW(g_hVocabSearch,    WM_SETFONT, (WPARAM)g_fontNormal, TRUE);
+    if (g_hVocabCount)     SendMessageW(g_hVocabCount,     WM_SETFONT, (WPARAM)g_fontSmall,  TRUE);
+    if (g_hVocabList)      SendMessageW(g_hVocabList,      WM_SETFONT, (WPARAM)g_fontNormal, TRUE);
+    if (g_hSpellInput)     SendMessageW(g_hSpellInput,     WM_SETFONT, (WPARAM)g_fontSub,    TRUE);
+    if (g_hStatus)         SendMessageW(g_hStatus,         WM_SETFONT, (WPARAM)g_fontSmall,  TRUE);
+}
+
+static void InitGdiResources(void) {
+    CreateScaledFonts();
     g_brushBg   = CreateSolidBrush(CLR_BG_MAIN);
     g_brushCard = CreateSolidBrush(CLR_CARD_BG);
+    g_brushHdr  = CreateSolidBrush(CLR_HEADER_BG);
 }
 
 static void CleanupGdiResources(void) {
-    if (g_fontHeader) DeleteObject(g_fontHeader);
-    if (g_fontTitle)  DeleteObject(g_fontTitle);
-    if (g_fontSub)    DeleteObject(g_fontSub);
-    if (g_fontNormal) DeleteObject(g_fontNormal);
-    if (g_fontSmall)  DeleteObject(g_fontSmall);
-    if (g_fontHeart)  DeleteObject(g_fontHeart);
-    if (g_fontMono)   DeleteObject(g_fontMono);
-    if (g_brushBg)    DeleteObject(g_brushBg);
-    if (g_brushCard)  DeleteObject(g_brushCard);
+    DestroyFonts();
+    if (g_brushBg)   DeleteObject(g_brushBg);
+    if (g_brushCard) DeleteObject(g_brushCard);
+    if (g_brushHdr)  DeleteObject(g_brushHdr);
+}
+
+/* 切換真無邊框全螢幕 (F11 / 右上角按鈕) 與一般可縮放視窗 */
+static void ToggleFullscreen(HWND hwnd) {
+    DWORD dwStyle = (DWORD)GetWindowLongPtrW(hwnd, GWL_STYLE);
+    if (!g_is_fullscreen) {
+        MONITORINFO mi = { sizeof(MONITORINFO) };
+        if (GetWindowPlacement(hwnd, &g_wp_prev) &&
+            GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY), &mi)) {
+            g_is_fullscreen = 1;
+            SetWindowLongPtrW(hwnd, GWL_STYLE, (LONG_PTR)(dwStyle & ~WS_OVERLAPPEDWINDOW));
+            SetWindowPos(hwnd, HWND_TOP,
+                mi.rcMonitor.left, mi.rcMonitor.top,
+                mi.rcMonitor.right - mi.rcMonitor.left,
+                mi.rcMonitor.bottom - mi.rcMonitor.top,
+                SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+        }
+    } else {
+        g_is_fullscreen = 0;
+        SetWindowLongPtrW(hwnd, GWL_STYLE, (LONG_PTR)(dwStyle | WS_OVERLAPPEDWINDOW));
+        SetWindowPlacement(hwnd, &g_wp_prev);
+        SetWindowPos(hwnd, NULL, 0, 0, 0, 0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+    }
+}
+
+/* 響應式重新排版所有控制項與卡片座標 (支援任意視窗縮放、最大化與全螢幕) */
+static void LayoutControls(HWND hwnd) {
+    RECT rc;
+    int W, H;
+    int pad, gap, hdrH, navY, navH, statusH;
+    int innerW, navW, navFavW, x;
+    int cardL, cardT, cardR, cardB, cardW, cardH;
+
+    if (!hwnd || !g_hNavVocab) return;
+    GetClientRect(hwnd, &rc);
+    W = rc.right - rc.left;
+    H = rc.bottom - rc.top;
+    if (W < S(400) || H < S(300)) return;
+
+    pad     = S(24);
+    gap     = S(12);
+    hdrH    = S(56);
+    navY    = hdrH + S(14);
+    navH    = S(40);
+    statusH = S(32);
+
+    g_rcHeader.left   = 0;
+    g_rcHeader.top    = 0;
+    g_rcHeader.right  = W;
+    g_rcHeader.bottom = hdrH;
+
+    /* 頂部 5 顆導覽分頁按鈕 (隨寬度自動等比延伸) */
+    innerW  = W - 2 * pad;
+    navFavW = (innerW - 4 * gap) * 24 / 100;
+    if (navFavW < S(200)) navFavW = S(200);
+    navW    = (innerW - 4 * gap - navFavW) / 4;
+    x       = pad;
+
+    MoveWindow(g_hNavVocab,  x, navY, navW, navH, TRUE); x += navW + gap;
+    MoveWindow(g_hNavEngCht, x, navY, navW, navH, TRUE); x += navW + gap;
+    MoveWindow(g_hNavChtEng, x, navY, navW, navH, TRUE); x += navW + gap;
+    MoveWindow(g_hNavSpell,  x, navY, navW, navH, TRUE); x += navW + gap;
+    MoveWindow(g_hNavFav,    x, navY, W - pad - x, navH, TRUE);
+
+    /* 中央主卡片區域 */
+    cardL = pad;
+    cardT = navY + navH + S(14);
+    cardR = W - pad;
+    cardB = H - statusH - S(10);
+    cardW = cardR - cardL;
+    cardH = cardB - cardT;
+
+    g_rcMainCard.left   = cardL;
+    g_rcMainCard.top    = cardT;
+    g_rcMainCard.right  = cardR;
+    g_rcMainCard.bottom = cardB;
+
+    /* === 功能 1：單字庫瀏覽響應式佈局 === */
+    {
+        int inPad   = S(20);
+        int tbY     = cardT + S(16);
+        int tbH     = S(32);
+        int lblW    = S(80);
+        int clrW    = S(62);
+        int sortW   = S(156);
+        int srchW   = (cardW - 2 * inPad) * 28 / 100;
+        int curX    = cardL + inPad;
+        int bodyY   = tbY + tbH + S(14);
+        int bodyH   = cardB - inPad - bodyY;
+        int bodyW   = cardW - 2 * inPad;
+        int splitG  = S(18);
+        int listW   = (bodyW - splitG) * 52 / 100;
+        int detailX = cardL + inPad + listW + splitG;
+        int detailW = cardR - inPad - detailX;
+
+        if (srchW < S(180)) srchW = S(180);
+        if (srchW > S(340)) srchW = S(340);
+
+        MoveWindow(g_hVocabSearchLbl, curX, tbY, lblW, tbH, TRUE); curX += lblW + S(4);
+        MoveWindow(g_hVocabSearch,    curX, tbY, srchW, tbH, TRUE); curX += srchW + S(8);
+        MoveWindow(g_hVocabClear,     curX, tbY, clrW, tbH, TRUE); curX += clrW + S(10);
+        MoveWindow(g_hVocabSort,      curX, tbY, sortW, tbH, TRUE); curX += sortW + S(12);
+        MoveWindow(g_hVocabCount,     curX, tbY, (cardR - inPad) - curX, tbH, TRUE);
+
+        MoveWindow(g_hVocabList, cardL + inPad, bodyY, listW, bodyH, TRUE);
+
+        g_rcVocabDetail.left   = detailX;
+        g_rcVocabDetail.top    = bodyY;
+        g_rcVocabDetail.right  = detailX + detailW;
+        g_rcVocabDetail.bottom = bodyY + bodyH;
+
+        MoveWindow(g_hVocabHeart,
+            g_rcVocabDetail.right - S(62),
+            g_rcVocabDetail.top + S(14),
+            S(48), S(42), TRUE);
+    }
+
+    /* === 功能 2、3、4、5：測驗頁響應式佈局 === */
+    {
+        int inPad   = S(24);
+        int tbY     = cardT + S(16);
+        int tbH     = S(38);
+        int heartW  = S(164);
+        int heartH  = S(40);
+        int favBtnW = S(196);
+        int statW   = S(92);
+        int cInnerW = cardW - 2 * inPad;
+        int promptY = tbY + tbH + S(16);
+        int promptH = cardH * 24 / 100;
+        int nextW   = S(156);
+        int nextH   = S(46);
+        int optTop, optH, optGapX, optGapY, optW, i;
+        int spellY, spellH, hintW, subW, inputW;
+
+        if (promptH < S(96))  promptH = S(96);
+        if (promptH > S(170)) promptH = S(170);
+
+        g_quiz_title_x = cardL + inPad;
+        g_quiz_title_y = tbY + S(6);
+
+        MoveWindow(g_hQuizOnlyFav, cardL + inPad + S(204), tbY, favBtnW, tbH, TRUE);
+        MoveWindow(g_hStatsWrong,  cardL + inPad + S(204) + favBtnW + S(10), tbY, statW, tbH, TRUE);
+        MoveWindow(g_hStatsReset,  cardL + inPad + S(204) + favBtnW + S(10) + statW + S(8), tbY, statW, tbH, TRUE);
+        MoveWindow(g_hQuizHeart,   cardR - inPad - heartW, tbY - S(1), heartW, heartH, TRUE);
+
+        g_rcPromptBox.left   = cardL + inPad;
+        g_rcPromptBox.top    = promptY;
+        g_rcPromptBox.right  = cardR - inPad;
+        g_rcPromptBox.bottom = promptY + promptH;
+
+        /* 功能 2 & 3：2x2 四選一按鈕 */
+        optTop  = g_rcPromptBox.bottom + S(18);
+        optGapX = S(18);
+        optGapY = S(14);
+        optW    = (cInnerW - optGapX) / 2;
+        optH    = (cardB - optTop - S(130)) / 2;
+        if (optH < S(54)) optH = S(54);
+        if (optH > S(84)) optH = S(84);
+
+        for (i = 0; i < CHOICE_COUNT; ++i) {
+            int col = i % 2;
+            int row = i / 2;
+            MoveWindow(g_hChoiceOpts[i],
+                cardL + inPad + col * (optW + optGapX),
+                optTop + row * (optH + optGapY),
+                optW, optH, TRUE);
+        }
+
+        /* 功能 4：拼字輸入列 */
+        spellY = g_rcPromptBox.bottom + S(22);
+        spellH = S(46);
+        hintW  = S(146);
+        subW   = S(146);
+        inputW = cInnerW - hintW - subW - S(28);
+        if (inputW < S(220)) inputW = S(220);
+
+        MoveWindow(g_hSpellInput,  cardL + inPad, spellY, inputW, spellH, TRUE);
+        MoveWindow(g_hSpellHint,   cardL + inPad + inputW + S(14), spellY, hintW, spellH, TRUE);
+        MoveWindow(g_hSpellSubmit, cardL + inPad + inputW + S(14) + hintW + S(14), spellY, subW, spellH, TRUE);
+
+        /* 右下角下一題按鈕 */
+        MoveWindow(g_hQuizNext,
+            cardR - inPad - nextW,
+            cardB - inPad - nextH,
+            nextW, nextH, TRUE);
+
+        /* 底部作答回饋與例句繪製區域 */
+        {
+            int fbTop = (g_current_page == PAGE_SPELLING)
+                ? (spellY + spellH + S(20))
+                : (optTop + 2 * optH + optGapY + S(16));
+            g_rcFeedback.left   = cardL + inPad;
+            g_rcFeedback.top    = fbTop;
+            g_rcFeedback.right  = cardR - inPad - nextW - S(18);
+            g_rcFeedback.bottom = fbTop + S(36);
+
+            g_rcExample.left   = cardL + inPad;
+            g_rcExample.top    = g_rcFeedback.bottom + S(4);
+            g_rcExample.right  = cardR - inPad - nextW - S(18);
+            g_rcExample.bottom = cardB - S(14);
+        }
+    }
+
+    /* 底部狀態列 */
+    MoveWindow(g_hStatus, 0, H - statusH, W, statusH, TRUE);
 }
 
 /* 取得目前測驗頁面所對應的單字索引 (功能 2、3、4 共用右上角愛心 Icon) */
@@ -238,7 +527,7 @@ static void UpdateHeaderAndStatus(void) {
     if (g_hStatus) {
         if (g_current_page == PAGE_VOCAB) {
             swprintf(status_text, 256,
-                L"  題庫總單字：%d 字   |   \x2665 不太會的單字：%d 字   |   資料檔案：data/toeic_words.json",
+                L"  題庫總單字：%d 字   |   \x2665 不太會的單字：%d 字   |   提示：可搜尋 B1 / B2 / C1 / T600",
                 g_vocab.count, fav_count);
         } else {
             char summary_utf8[200];
@@ -295,7 +584,7 @@ static void LoadNextChoiceQuestion(HWND hwnd) {
     }
 
     UpdateHeaderAndStatus();
-    InvalidateRect(hwnd, NULL, TRUE);
+    InvalidateRect(hwnd, NULL, FALSE);
 }
 
 /* 載入下一題「功能 4：看中文拼出英文」 */
@@ -303,7 +592,6 @@ static void LoadNextSpellQuestion(HWND hwnd) {
     g_spell_answered     = 0;
     g_spell_last_correct = 0;
 
-    /* 呼叫組員 B 的 QuizSpell_Generate 產生拼字題目 */
     g_spell_has_q = QuizSpell_Generate(
         &g_vocab,
         g_quiz_only_favorites,
@@ -330,7 +618,7 @@ static void LoadNextSpellQuestion(HWND hwnd) {
     }
 
     UpdateHeaderAndStatus();
-    InvalidateRect(hwnd, NULL, TRUE);
+    InvalidateRect(hwnd, NULL, FALSE);
 }
 
 /* 處理功能 4 拼字送出驗證 */
@@ -343,16 +631,15 @@ static void SubmitSpellAnswer(HWND hwnd) {
     GetWindowTextW(g_hSpellInput, input_w, MAX_ENG_LEN);
     WideToUtf8(input_w, input_utf8, sizeof(input_utf8));
 
-    /* 呼叫組員 B 的 QuizSpell_CheckAnswer 與 QuizStats_Record */
     g_spell_last_correct = QuizSpell_CheckAnswer(&g_vocab, &g_spell_q, input_utf8);
     g_spell_answered     = 1;
     QuizStats_Record(&g_stats, g_spell_q.target_word_index, g_spell_last_correct);
 
     UpdateHeaderAndStatus();
-    InvalidateRect(hwnd, NULL, TRUE);
+    InvalidateRect(hwnd, NULL, FALSE);
 }
 
-/* 彈出視窗顯示本次測驗錯題清單 (串接組員 B 的 QuizStats.wrong_word_indices) */
+/* 彈出視窗顯示本次測驗錯題清單 */
 static void ShowWrongWordsDialog(HWND hwnd) {
     wchar_t msg[2048];
     int i;
@@ -401,7 +688,7 @@ static LRESULT CALLBACK SpellEditSubclassProc(HWND hwndEdit, UINT msg, WPARAM wP
         return 0;
     }
     if (msg == WM_CHAR && wParam == VK_RETURN) {
-        return 0; /* 避免輸入框發出系統提示音 */
+        return 0;
     }
     return CallWindowProcW(g_origSpellEditProc, hwndEdit, msg, wParam, lParam);
 }
@@ -479,7 +766,7 @@ static void RefreshVocabList(HWND hwnd, int keep_word_index) {
     }
 
     UpdateHeaderAndStatus();
-    InvalidateRect(hwnd, NULL, TRUE);
+    InvalidateRect(hwnd, NULL, FALSE);
 }
 
 /* 顯示或隱藏功能 1 單字庫控制項 */
@@ -536,11 +823,14 @@ static void DrawOwnerButton(const DRAWITEMSTRUCT* dis) {
     HFONT    use_font    = g_fontNormal;
     UINT     text_align  = DT_CENTER | DT_VCENTER | DT_SINGLELINE;
     int      own_bg      = 0;
+    int      radius      = S(10);
+    int      pen_width   = S(1);
     HBRUSH hBrush, hOldBrush;
     HPEN hPen, hOldPen;
     HFONT hOldFont;
     wchar_t text[280];
 
+    if (pen_width < 1) pen_width = 1;
     text[0] = L'\0';
 
     if (id == ID_VOCAB_HEART) {
@@ -561,11 +851,11 @@ static void DrawOwnerButton(const DRAWITEMSTRUCT* dis) {
             wcscpy(text, L"\x2661");
         }
     } else if (id == ID_QUIZ_HEART) {
-        /* 功能 5：題目右上角愛心 Icon 按鈕 (支援功能 2、3、4) */
         int w_idx  = GetCurrentQuizWordIndex();
         int is_fav = (w_idx >= 0 && w_idx < g_vocab.count) ? g_vocab.words[w_idx].is_favorite : 0;
         parent_bg  = g_brushCard;
         use_font   = g_fontNormal;
+        pen_width  = S(2);
         if (is_fav) {
             fill_clr   = CLR_HEART_BG;
             border_clr = CLR_HEART_RED;
@@ -618,6 +908,7 @@ static void DrawOwnerButton(const DRAWITEMSTRUCT* dis) {
         text_align  = DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS;
         GetWindowTextW(dis->hwndItem, text, 280);
         if (g_choice_answered) {
+            pen_width = S(2);
             if (opt_idx == g_choice_q.correct_option) {
                 fill_clr   = CLR_SUCCESS_BG;
                 border_clr = CLR_SUCCESS;
@@ -631,10 +922,6 @@ static void DrawOwnerButton(const DRAWITEMSTRUCT* dis) {
                 border_clr = CLR_CARD_BORDER;
                 text_clr   = CLR_TEXT_MUTED;
             }
-        } else {
-            fill_clr   = CLR_CARD_BG;
-            border_clr = CLR_CARD_BORDER;
-            text_clr   = CLR_TEXT_MAIN;
         }
     } else if (id == ID_NAV_FAVORITES) {
         GetWindowTextW(dis->hwndItem, text, 280);
@@ -679,11 +966,11 @@ static void DrawOwnerButton(const DRAWITEMSTRUCT* dis) {
     }
 
     hBrush = CreateSolidBrush(fill_clr);
-    hPen   = CreatePen(PS_SOLID, (id == ID_QUIZ_HEART || (id >= ID_CHOICE_OPT_0 && id <= ID_CHOICE_OPT_3 && g_choice_answered)) ? 2 : 1, border_clr);
+    hPen   = CreatePen(PS_SOLID, pen_width, border_clr);
     hOldBrush = (HBRUSH)SelectObject(hdc, hBrush);
     hOldPen   = (HPEN)SelectObject(hdc, hPen);
 
-    RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, 10, 10);
+    RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, radius, radius);
 
     SelectObject(hdc, hOldBrush);
     SelectObject(hdc, hOldPen);
@@ -695,8 +982,8 @@ static void DrawOwnerButton(const DRAWITEMSTRUCT* dis) {
     hOldFont = (HFONT)SelectObject(hdc, use_font);
     if (text_align & DT_LEFT) {
         RECT rcText = rc;
-        rcText.left += 10;
-        rcText.right -= 10;
+        rcText.left += S(12);
+        rcText.right -= S(12);
         DrawTextW(hdc, text, -1, &rcText, text_align);
     } else {
         DrawTextW(hdc, text, -1, &rc, text_align);
@@ -711,6 +998,7 @@ static void SwitchPage(HWND hwnd, AppPage page, int only_fav_vocab) {
 
     ShowVocabControls(page == PAGE_VOCAB);
     HideAllQuizControls();
+    LayoutControls(hwnd);
 
     if (page == PAGE_VOCAB) {
         RefreshVocabList(hwnd, g_vocab_selected_word);
@@ -731,137 +1019,124 @@ static void SwitchPage(HWND hwnd, AppPage page, int only_fav_vocab) {
     InvalidateRect(g_hNavChtEng, NULL, TRUE);
     InvalidateRect(g_hNavSpell, NULL, TRUE);
     InvalidateRect(g_hNavFav, NULL, TRUE);
-    InvalidateRect(hwnd, NULL, TRUE);
+    InvalidateRect(hwnd, NULL, FALSE);
 }
 
-/* 建立全部頁面控制項 */
+/* 建立全部頁面控制項 (座標由 LayoutControls 統一動態配置) */
 static void CreateLayoutControls(HWND hwnd) {
     HINSTANCE hInst = (HINSTANCE)GetWindowLongPtrW(hwnd, GWLP_HINSTANCE);
-    int y_nav = 68;
-    int btn_h = 38;
     int i;
 
     /* 頂部 5 顆導覽按鈕 */
     g_hNavVocab = CreateWindowW(L"BUTTON", L"1. 單字庫瀏覽",
         WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
-        24, y_nav, 155, btn_h, hwnd, (HMENU)(INT_PTR)ID_NAV_VOCAB, hInst, NULL);
+        0, 0, 100, 30, hwnd, (HMENU)(INT_PTR)ID_NAV_VOCAB, hInst, NULL);
 
     g_hNavEngCht = CreateWindowW(L"BUTTON", L"2. 英文選中文",
         WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
-        190, y_nav, 155, btn_h, hwnd, (HMENU)(INT_PTR)ID_NAV_ENG_CHT, hInst, NULL);
+        0, 0, 100, 30, hwnd, (HMENU)(INT_PTR)ID_NAV_ENG_CHT, hInst, NULL);
 
     g_hNavChtEng = CreateWindowW(L"BUTTON", L"3. 中文選英文",
         WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
-        356, y_nav, 155, btn_h, hwnd, (HMENU)(INT_PTR)ID_NAV_CHT_ENG, hInst, NULL);
+        0, 0, 100, 30, hwnd, (HMENU)(INT_PTR)ID_NAV_CHT_ENG, hInst, NULL);
 
     g_hNavSpell = CreateWindowW(L"BUTTON", L"4. 中文拼英文",
         WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
-        522, y_nav, 155, btn_h, hwnd, (HMENU)(INT_PTR)ID_NAV_SPELLING, hInst, NULL);
+        0, 0, 100, 30, hwnd, (HMENU)(INT_PTR)ID_NAV_SPELLING, hInst, NULL);
 
     g_hNavFav = CreateWindowW(L"BUTTON", L"\x2665 不太會的單字 (0)",
         WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
-        694, y_nav, 206, btn_h, hwnd, (HMENU)(INT_PTR)ID_NAV_FAVORITES, hInst, NULL);
+        0, 0, 100, 30, hwnd, (HMENU)(INT_PTR)ID_NAV_FAVORITES, hInst, NULL);
 
     /* 功能 1：單字庫搜尋列、排序按鈕、清單與右側詳情愛心按鈕 */
     g_hVocabSearchLbl = CreateWindowW(L"STATIC", L"搜尋單字：",
         WS_CHILD | WS_VISIBLE | SS_LEFT | SS_CENTERIMAGE,
-        42, 138, 76, 28, hwnd, (HMENU)(INT_PTR)ID_VOCAB_SEARCH_LBL, hInst, NULL);
-    SendMessageW(g_hVocabSearchLbl, WM_SETFONT, (WPARAM)g_fontSmall, TRUE);
+        0, 0, 80, 28, hwnd, (HMENU)(INT_PTR)ID_VOCAB_SEARCH_LBL, hInst, NULL);
 
     g_hVocabSearch = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
         WS_CHILD | WS_VISIBLE | ES_LEFT | ES_AUTOHSCROLL,
-        120, 138, 224, 28, hwnd, (HMENU)(INT_PTR)ID_VOCAB_SEARCH, hInst, NULL);
-    SendMessageW(g_hVocabSearch, WM_SETFONT, (WPARAM)g_fontNormal, TRUE);
+        0, 0, 200, 28, hwnd, (HMENU)(INT_PTR)ID_VOCAB_SEARCH, hInst, NULL);
 
     g_hVocabClear = CreateWindowW(L"BUTTON", L"清除",
         WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
-        352, 138, 56, 28, hwnd, (HMENU)(INT_PTR)ID_VOCAB_CLEAR, hInst, NULL);
+        0, 0, 60, 28, hwnd, (HMENU)(INT_PTR)ID_VOCAB_CLEAR, hInst, NULL);
 
     g_hVocabSort = CreateWindowW(L"BUTTON", L"排序：預設編號",
         WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
-        418, 138, 146, 28, hwnd, (HMENU)(INT_PTR)ID_VOCAB_SORT, hInst, NULL);
+        0, 0, 140, 28, hwnd, (HMENU)(INT_PTR)ID_VOCAB_SORT, hInst, NULL);
 
     g_hVocabCount = CreateWindowW(L"STATIC", L"",
         WS_CHILD | WS_VISIBLE | SS_RIGHT | SS_CENTERIMAGE,
-        572, 138, 308, 28, hwnd, (HMENU)(INT_PTR)ID_VOCAB_COUNT, hInst, NULL);
-    SendMessageW(g_hVocabCount, WM_SETFONT, (WPARAM)g_fontSmall, TRUE);
+        0, 0, 200, 28, hwnd, (HMENU)(INT_PTR)ID_VOCAB_COUNT, hInst, NULL);
 
     g_hVocabList = CreateWindowExW(WS_EX_CLIENTEDGE, L"LISTBOX", L"",
         WS_CHILD | WS_VISIBLE | WS_VSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT,
-        42, 178, 444, 358, hwnd, (HMENU)(INT_PTR)ID_VOCAB_LIST, hInst, NULL);
-    SendMessageW(g_hVocabList, WM_SETFONT, (WPARAM)g_fontNormal, TRUE);
+        0, 0, 400, 300, hwnd, (HMENU)(INT_PTR)ID_VOCAB_LIST, hInst, NULL);
 
     g_hVocabHeart = CreateWindowW(L"BUTTON", L"\x2661",
         WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
-        822, 194, 46, 40, hwnd, (HMENU)(INT_PTR)ID_VOCAB_HEART, hInst, NULL);
+        0, 0, 46, 40, hwnd, (HMENU)(INT_PTR)ID_VOCAB_HEART, hInst, NULL);
 
     /* 功能 2、3、4、5：測驗頁共用工具列 */
     g_hQuizOnlyFav = CreateWindowW(L"BUTTON", L"",
         WS_CHILD | BS_OWNERDRAW,
-        244, 136, 186, 36, hwnd, (HMENU)(INT_PTR)ID_QUIZ_ONLY_FAV, hInst, NULL);
+        0, 0, 180, 36, hwnd, (HMENU)(INT_PTR)ID_QUIZ_ONLY_FAV, hInst, NULL);
 
     g_hStatsWrong = CreateWindowW(L"BUTTON", L"本次錯題",
         WS_CHILD | BS_OWNERDRAW,
-        442, 136, 86, 36, hwnd, (HMENU)(INT_PTR)ID_STATS_WRONG, hInst, NULL);
+        0, 0, 90, 36, hwnd, (HMENU)(INT_PTR)ID_STATS_WRONG, hInst, NULL);
 
     g_hStatsReset = CreateWindowW(L"BUTTON", L"重置計分",
         WS_CHILD | BS_OWNERDRAW,
-        536, 136, 86, 36, hwnd, (HMENU)(INT_PTR)ID_STATS_RESET, hInst, NULL);
+        0, 0, 90, 36, hwnd, (HMENU)(INT_PTR)ID_STATS_RESET, hInst, NULL);
 
-    /* 右上角愛心 Icon 按鈕 (功能 5 核心亮點) */
     g_hQuizHeart = CreateWindowW(L"BUTTON", L"",
         WS_CHILD | BS_OWNERDRAW,
-        724, 134, 156, 40, hwnd, (HMENU)(INT_PTR)ID_QUIZ_HEART, hInst, NULL);
+        0, 0, 160, 40, hwnd, (HMENU)(INT_PTR)ID_QUIZ_HEART, hInst, NULL);
 
-    /* 功能 2 & 3：四選一選項按鈕 */
     for (i = 0; i < CHOICE_COUNT; ++i) {
-        int col = i % 2;
-        int row = i / 2;
-        int x = 46 + col * 426;
-        int y = 290 + row * 68;
         g_hChoiceOpts[i] = CreateWindowW(L"BUTTON", L"",
             WS_CHILD | BS_OWNERDRAW,
-            x, y, 408, 56, hwnd, (HMENU)(INT_PTR)(ID_CHOICE_OPT_0 + i), hInst, NULL);
+            0, 0, 300, 56, hwnd, (HMENU)(INT_PTR)(ID_CHOICE_OPT_0 + i), hInst, NULL);
     }
 
-    /* 功能 4：看中文拼出英文輸入框、提示與送出按鈕 */
     g_hSpellInput = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
         WS_CHILD | ES_LEFT | ES_AUTOHSCROLL,
-        46, 336, 420, 42, hwnd, (HMENU)(INT_PTR)ID_SPELL_INPUT, hInst, NULL);
-    SendMessageW(g_hSpellInput, WM_SETFONT, (WPARAM)g_fontSub, TRUE);
+        0, 0, 360, 44, hwnd, (HMENU)(INT_PTR)ID_SPELL_INPUT, hInst, NULL);
     g_origSpellEditProc = (WNDPROC)SetWindowLongPtrW(g_hSpellInput, GWLP_WNDPROC, (LONG_PTR)SpellEditSubclassProc);
 
     g_hSpellHint = CreateWindowW(L"BUTTON", L"顯示字母提示",
         WS_CHILD | BS_OWNERDRAW,
-        482, 336, 136, 42, hwnd, (HMENU)(INT_PTR)ID_SPELL_HINT, hInst, NULL);
+        0, 0, 140, 44, hwnd, (HMENU)(INT_PTR)ID_SPELL_HINT, hInst, NULL);
 
     g_hSpellSubmit = CreateWindowW(L"BUTTON", L"\x2714 送出答案",
         WS_CHILD | BS_OWNERDRAW,
-        632, 336, 136, 42, hwnd, (HMENU)(INT_PTR)ID_SPELL_SUBMIT, hInst, NULL);
+        0, 0, 140, 44, hwnd, (HMENU)(INT_PTR)ID_SPELL_SUBMIT, hInst, NULL);
 
     g_hQuizNext = CreateWindowW(L"BUTTON", L"下一題  \x2192",
         WS_CHILD | BS_OWNERDRAW,
-        734, 474, 146, 44, hwnd, (HMENU)(INT_PTR)ID_QUIZ_NEXT, hInst, NULL);
+        0, 0, 150, 44, hwnd, (HMENU)(INT_PTR)ID_QUIZ_NEXT, hInst, NULL);
 
-    /* 底部狀態列 */
     g_hStatus = CreateWindowW(L"STATIC", L"",
         WS_CHILD | WS_VISIBLE | SS_LEFT | SS_CENTERIMAGE,
-        0, APP_WIN_HEIGHT - 68, APP_WIN_WIDTH, 30, hwnd, (HMENU)(INT_PTR)ID_STATUS_BAR, hInst, NULL);
-    SendMessageW(g_hStatus, WM_SETFONT, (WPARAM)g_fontSmall, TRUE);
+        0, 0, 800, 30, hwnd, (HMENU)(INT_PTR)ID_STATUS_BAR, hInst, NULL);
 
+    ApplyFontsToControls();
+    LayoutControls(hwnd);
     RefreshVocabList(hwnd, -1);
 }
 
 /* 繪製功能 1 右側的「單字詳情卡片」 */
 static void PaintVocabDetailCard(HDC hdc) {
-    RECT rcDetail = { 504, 178, 882, 536 };
+    RECT rcDetail = g_rcVocabDetail;
     HBRUSH hSubBrush = CreateSolidBrush(CLR_SUBCARD_BG);
     HPEN   hPen      = CreatePen(PS_SOLID, 1, CLR_CARD_BORDER);
     HBRUSH hOldBrush = (HBRUSH)SelectObject(hdc, hSubBrush);
     HPEN   hOldPen   = (HPEN)SelectObject(hdc, hPen);
     HFONT  hOldFont  = (HFONT)SelectObject(hdc, g_fontNormal);
+    int pad = S(20);
 
-    RoundRect(hdc, rcDetail.left, rcDetail.top, rcDetail.right, rcDetail.bottom, 12, 12);
+    RoundRect(hdc, rcDetail.left, rcDetail.top, rcDetail.right, rcDetail.bottom, S(12), S(12));
     SelectObject(hdc, hOldBrush);
     SelectObject(hdc, hOldPen);
     DeleteObject(hSubBrush);
@@ -870,7 +1145,12 @@ static void PaintVocabDetailCard(HDC hdc) {
     SetBkMode(hdc, TRANSPARENT);
 
     if (g_vocab_selected_word < 0 || g_vocab_selected_word >= g_vocab.count) {
-        RECT rcEmpty = { 526, 290, 860, 420 };
+        RECT rcEmpty = {
+            rcDetail.left + pad,
+            rcDetail.top + (rcDetail.bottom - rcDetail.top) / 3,
+            rcDetail.right - pad,
+            rcDetail.bottom - pad
+        };
         const wchar_t* msg = g_vocab_only_favorites
             ? L"目前沒有符合的「不太會的單字」。\n\n提示：在單字庫或測驗題目右上角點擊 ♡ 即可加入！"
             : L"找不到符合搜尋條件的單字，請嘗試其他關鍵字。";
@@ -888,10 +1168,14 @@ static void PaintVocabDetailCard(HDC hdc) {
         wchar_t cht_w[MAX_CHT_LEN];
         wchar_t ex_w[MAX_EX_LEN];
         wchar_t meta_w[128];
-        RECT rcEng  = { 524, 194, 814, 236 };
-        RECT rcMeta = { 524, 240, 862, 266 };
-        RECT rcCht  = { 524, 304, 862, 372 };
-        RECT rcEx   = { 524, 412, 862, 518 };
+        int xL = rcDetail.left + pad;
+        int xR = rcDetail.right - pad;
+        int y  = rcDetail.top + S(16);
+        RECT rcEng  = { xL, y, xR - S(60), y + S(42) };
+        RECT rcMeta = { xL, y + S(46), xR, y + S(70) };
+        int  divY   = y + S(78);
+        RECT rcCht  = { xL, divY + S(34), xR, divY + S(104) };
+        RECT rcEx   = { xL, divY + S(138), xR, rcDetail.bottom - S(16) };
 
         Utf8ToWide(w->english, eng_w, MAX_ENG_LEN);
         Utf8ToWide(w->pos,     pos_w, MAX_POS_LEN);
@@ -902,25 +1186,25 @@ static void PaintVocabDetailCard(HDC hdc) {
         SelectObject(hdc, g_fontTitle);
         DrawTextW(hdc, eng_w, -1, &rcEng, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
-        swprintf(meta_w, 128, L"詞性：%s   |   %s",
+        swprintf(meta_w, 128, L"級別/詞性：%s   |   %s",
             pos_w,
-            w->is_favorite ? L"\x2665 已收錄至不太會的單字" : L"\x2661 尚未收錄最愛");
+            w->is_favorite ? L"\x2665 已收錄至不太會" : L"\x2661 尚未收錄最愛");
         SetTextColor(hdc, w->is_favorite ? CLR_HEART_RED : CLR_TEXT_MUTED);
         SelectObject(hdc, g_fontSmall);
-        DrawTextW(hdc, meta_w, -1, &rcMeta, DT_LEFT | DT_SINGLELINE);
+        DrawTextW(hdc, meta_w, -1, &rcMeta, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
 
         {
             HPEN hDiv = CreatePen(PS_SOLID, 1, CLR_CARD_BORDER);
             HPEN hPrev = (HPEN)SelectObject(hdc, hDiv);
-            MoveToEx(hdc, 524, 272, NULL);
-            LineTo(hdc, 862, 272);
+            MoveToEx(hdc, xL, divY, NULL);
+            LineTo(hdc, xR, divY);
             SelectObject(hdc, hPrev);
             DeleteObject(hDiv);
         }
 
         SetTextColor(hdc, CLR_PRIMARY_DARK);
         SelectObject(hdc, g_fontSmall);
-        TextOutW(hdc, 524, 282, L"【中文解釋】", 6);
+        TextOutW(hdc, xL, divY + S(12), L"【中文解釋】", 6);
 
         SetTextColor(hdc, CLR_TEXT_MAIN);
         SelectObject(hdc, g_fontSub);
@@ -928,7 +1212,7 @@ static void PaintVocabDetailCard(HDC hdc) {
 
         SetTextColor(hdc, CLR_PRIMARY_DARK);
         SelectObject(hdc, g_fontSmall);
-        TextOutW(hdc, 524, 386, L"【多益商用例句】", 8);
+        TextOutW(hdc, xL, divY + S(114), L"【多益商用例句】", 8);
 
         SetTextColor(hdc, CLR_TEXT_MAIN);
         SelectObject(hdc, g_fontNormal);
@@ -947,10 +1231,15 @@ static void PaintChoiceQuizPage(HDC hdc) {
 
     SetBkMode(hdc, TRANSPARENT);
     SetTextColor(hdc, CLR_HEADER_BG);
-    TextOutW(hdc, 46, 144, mode_title, (int)wcslen(mode_title));
+    TextOutW(hdc, g_quiz_title_x, g_quiz_title_y, mode_title, (int)wcslen(mode_title));
 
     if (!g_choice_has_q) {
-        RECT rcEmpty = { 80, 260, 840, 380 };
+        RECT rcEmpty = {
+            g_rcMainCard.left + S(40),
+            g_rcPromptBox.top + S(40),
+            g_rcMainCard.right - S(40),
+            g_rcMainCard.bottom - S(40)
+        };
         SetTextColor(hdc, CLR_TEXT_MUTED);
         SelectObject(hdc, g_fontSub);
         DrawTextW(hdc,
@@ -961,15 +1250,15 @@ static void PaintChoiceQuizPage(HDC hdc) {
     }
 
     {
-        RECT rcPromptBox = { 46, 188, 880, 272 };
-        RECT rcPromptTxt = { 66, 200, 860, 262 };
+        RECT rcBox = g_rcPromptBox;
+        RECT rcTxt = { rcBox.left + S(20), rcBox.top + S(12), rcBox.right - S(20), rcBox.bottom - S(12) };
         HBRUSH hBox = CreateSolidBrush(CLR_SUBCARD_BG);
         HPEN   hPen = CreatePen(PS_SOLID, 1, CLR_CARD_BORDER);
         HBRUSH hOldB = (HBRUSH)SelectObject(hdc, hBox);
         HPEN   hOldP = (HPEN)SelectObject(hdc, hPen);
         wchar_t prompt_w[256];
 
-        RoundRect(hdc, rcPromptBox.left, rcPromptBox.top, rcPromptBox.right, rcPromptBox.bottom, 12, 12);
+        RoundRect(hdc, rcBox.left, rcBox.top, rcBox.right, rcBox.bottom, S(12), S(12));
         SelectObject(hdc, hOldB);
         SelectObject(hdc, hOldP);
         DeleteObject(hBox);
@@ -978,7 +1267,7 @@ static void PaintChoiceQuizPage(HDC hdc) {
         Utf8ToWide(g_choice_q.prompt_text, prompt_w, 256);
         SetTextColor(hdc, CLR_HEADER_BG);
         SelectObject(hdc, g_fontTitle);
-        DrawTextW(hdc, prompt_w, -1, &rcPromptTxt, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        DrawTextW(hdc, prompt_w, -1, &rcTxt, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     }
 
     if (g_choice_answered && g_choice_q.target_word_index >= 0 && g_choice_q.target_word_index < g_vocab.count) {
@@ -988,8 +1277,6 @@ static void PaintChoiceQuizPage(HDC hdc) {
         wchar_t ex_w[MAX_EX_LEN];
         wchar_t fb_w[320];
         wchar_t ex_line[MAX_EX_LEN + 32];
-        RECT rcFb = { 48, 434, 718, 468 };
-        RECT rcEx = { 48, 470, 718, 536 };
 
         Utf8ToWide(w->english, eng_w, MAX_ENG_LEN);
         Utf8ToWide(w->chinese, cht_w, MAX_CHT_LEN);
@@ -1003,18 +1290,19 @@ static void PaintChoiceQuizPage(HDC hdc) {
             SetTextColor(hdc, CLR_ERROR);
         }
         SelectObject(hdc, g_fontSub);
-        DrawTextW(hdc, fb_w, -1, &rcFb, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
+        DrawTextW(hdc, fb_w, -1, &g_rcFeedback, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
 
         swprintf(ex_line, MAX_EX_LEN + 32, L"例句：%s", ex_w);
         SetTextColor(hdc, CLR_TEXT_MUTED);
         SelectObject(hdc, g_fontSmall);
-        DrawTextW(hdc, ex_line, -1, &rcEx, DT_LEFT | DT_WORDBREAK);
+        DrawTextW(hdc, ex_line, -1, &g_rcExample, DT_LEFT | DT_WORDBREAK);
     } else {
-        RECT rcTip = { 48, 466, 700, 502 };
+        RECT rcTip = g_rcFeedback;
+        rcTip.bottom = g_rcExample.bottom;
         SetTextColor(hdc, CLR_TEXT_MUTED);
         SelectObject(hdc, g_fontSmall);
         DrawTextW(hdc, L"請點選上方 A ~ D 正確答案；遇到不熟的單字，隨時可點擊右上角「\x2661 加入不太會」收藏！",
-            -1, &rcTip, DT_LEFT | DT_SINGLELINE);
+            -1, &rcTip, DT_LEFT | DT_WORDBREAK);
     }
 
     SelectObject(hdc, hOldFont);
@@ -1026,10 +1314,15 @@ static void PaintSpellingQuizPage(HDC hdc) {
 
     SetBkMode(hdc, TRANSPARENT);
     SetTextColor(hdc, CLR_HEADER_BG);
-    TextOutW(hdc, 46, 144, L"【功能 4】看中文拼英文", 12);
+    TextOutW(hdc, g_quiz_title_x, g_quiz_title_y, L"【功能 4】看中文拼英文", 12);
 
     if (!g_spell_has_q) {
-        RECT rcEmpty = { 80, 260, 840, 380 };
+        RECT rcEmpty = {
+            g_rcMainCard.left + S(40),
+            g_rcPromptBox.top + S(40),
+            g_rcMainCard.right - S(40),
+            g_rcMainCard.bottom - S(40)
+        };
         SetTextColor(hdc, CLR_TEXT_MUTED);
         SelectObject(hdc, g_fontSub);
         DrawTextW(hdc,
@@ -1039,11 +1332,11 @@ static void PaintSpellingQuizPage(HDC hdc) {
         return;
     }
 
-    /* 題目與字母提示卡片 */
     {
-        RECT rcBox    = { 46, 188, 880, 316 };
-        RECT rcPrompt = { 66, 200, 860, 250 };
-        RECT rcHint   = { 66, 258, 860, 304 };
+        RECT rcBox    = g_rcPromptBox;
+        int  midY     = (rcBox.top + rcBox.bottom) / 2;
+        RECT rcPrompt = { rcBox.left + S(20), rcBox.top + S(10), rcBox.right - S(20), midY + S(2) };
+        RECT rcHint   = { rcBox.left + S(20), midY + S(4), rcBox.right - S(20), rcBox.bottom - S(10) };
         HBRUSH hBox   = CreateSolidBrush(CLR_SUBCARD_BG);
         HPEN   hPen   = CreatePen(PS_SOLID, 1, CLR_CARD_BORDER);
         HBRUSH hOldB  = (HBRUSH)SelectObject(hdc, hBox);
@@ -1053,7 +1346,7 @@ static void PaintSpellingQuizPage(HDC hdc) {
         wchar_t prompt_w[256];
         wchar_t hint_w[MAX_ENG_LEN * 2];
 
-        RoundRect(hdc, rcBox.left, rcBox.top, rcBox.right, rcBox.bottom, 12, 12);
+        RoundRect(hdc, rcBox.left, rcBox.top, rcBox.right, rcBox.bottom, S(12), S(12));
         SelectObject(hdc, hOldB);
         SelectObject(hdc, hOldP);
         DeleteObject(hBox);
@@ -1073,15 +1366,12 @@ static void PaintSpellingQuizPage(HDC hdc) {
         DrawTextW(hdc, hint_w, -1, &rcHint, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     }
 
-    /* 拼字回饋與商用例句區 */
     if (g_spell_answered && g_spell_q.target_word_index >= 0 && g_spell_q.target_word_index < g_vocab.count) {
         const VocabWord* w = &g_vocab.words[g_spell_q.target_word_index];
         wchar_t eng_w[MAX_ENG_LEN];
         wchar_t ex_w[MAX_EX_LEN];
         wchar_t fb_w[320];
         wchar_t ex_line[MAX_EX_LEN + 32];
-        RECT rcFb = { 48, 408, 718, 444 };
-        RECT rcEx = { 48, 452, 718, 530 };
 
         Utf8ToWide(w->english, eng_w, MAX_ENG_LEN);
         Utf8ToWide(w->example, ex_w,  MAX_EX_LEN);
@@ -1094,14 +1384,15 @@ static void PaintSpellingQuizPage(HDC hdc) {
             SetTextColor(hdc, CLR_ERROR);
         }
         SelectObject(hdc, g_fontSub);
-        DrawTextW(hdc, fb_w, -1, &rcFb, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
+        DrawTextW(hdc, fb_w, -1, &g_rcFeedback, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
 
         swprintf(ex_line, MAX_EX_LEN + 32, L"例句：%s", ex_w);
         SetTextColor(hdc, CLR_TEXT_MUTED);
         SelectObject(hdc, g_fontSmall);
-        DrawTextW(hdc, ex_line, -1, &rcEx, DT_LEFT | DT_WORDBREAK);
+        DrawTextW(hdc, ex_line, -1, &g_rcExample, DT_LEFT | DT_WORDBREAK);
     } else {
-        RECT rcTip = { 48, 412, 718, 480 };
+        RECT rcTip = g_rcFeedback;
+        rcTip.bottom = g_rcExample.bottom;
         SetTextColor(hdc, CLR_TEXT_MUTED);
         SelectObject(hdc, g_fontSmall);
         DrawTextW(hdc,
@@ -1112,44 +1403,34 @@ static void PaintSpellingQuizPage(HDC hdc) {
     SelectObject(hdc, hOldFont);
 }
 
-/* 繪製頂部標題列、中央內容卡片與對應分頁內容 */
+/* 繪製頂部標題列、中央內容卡片與對應分頁內容 (於雙緩衝 memDC 上繪製) */
 static void PaintMainWindow(HWND hwnd, HDC hdc) {
-    RECT rcClient, rcHeader, rcCard;
-    HBRUSH hHeaderBrush;
+    RECT rcClient;
     HPEN hBorderPen, hOldPen;
     HBRUSH hOldBrush;
     HFONT hOldFont;
 
     GetClientRect(hwnd, &rcClient);
 
+    /* 0. 底色背景 */
+    FillRect(hdc, &rcClient, g_brushBg);
+
     /* 1. 頂部深藍標題列 */
-    rcHeader.left = 0;
-    rcHeader.top = 0;
-    rcHeader.right = rcClient.right;
-    rcHeader.bottom = 54;
-    hHeaderBrush = CreateSolidBrush(CLR_HEADER_BG);
-    FillRect(hdc, &rcHeader, hHeaderBrush);
-    DeleteObject(hHeaderBrush);
+    FillRect(hdc, &g_rcHeader, g_brushHdr);
 
     SetBkMode(hdc, TRANSPARENT);
     SetTextColor(hdc, RGB(255, 255, 255));
     hOldFont = (HFONT)SelectObject(hdc, g_fontHeader);
-    TextOutW(hdc, 24, 15, L"TOEIC 多益單字練習 APP", 15);
-
-    SetTextColor(hdc, RGB(191, 219, 254));
-    SelectObject(hdc, g_fontSmall);
-    TextOutW(hdc, 290, 20, L"C 語言期末專題  |  Win32 GUI + cJSON", 27);
+    {
+        const wchar_t* title = L"TOEIC 多益單字練習 APP";
+        TextOutW(hdc, S(24), S(16), title, (int)wcslen(title));
+    }
 
     /* 2. 中央內容白底卡片外框 */
-    rcCard.left   = 24;
-    rcCard.top    = 120;
-    rcCard.right  = rcClient.right - 24;
-    rcCard.bottom = rcClient.bottom - 42;
-
     hBorderPen = CreatePen(PS_SOLID, 1, CLR_CARD_BORDER);
     hOldPen    = (HPEN)SelectObject(hdc, hBorderPen);
     hOldBrush  = (HBRUSH)SelectObject(hdc, g_brushCard);
-    RoundRect(hdc, rcCard.left, rcCard.top, rcCard.right, rcCard.bottom, 12, 12);
+    RoundRect(hdc, g_rcMainCard.left, g_rcMainCard.top, g_rcMainCard.right, g_rcMainCard.bottom, S(12), S(12));
     SelectObject(hdc, hOldBrush);
     SelectObject(hdc, hOldPen);
     DeleteObject(hBorderPen);
@@ -1174,21 +1455,53 @@ static void PaintMainWindow(HWND hwnd, HDC hdc) {
 static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
     case WM_CREATE:
+        g_dpi = QueryWindowDpi(hwnd);
         InitGdiResources();
         CreateLayoutControls(hwnd);
         return 0;
+
+    case WM_SIZE:
+        LayoutControls(hwnd);
+        InvalidateRect(hwnd, NULL, FALSE);
+        return 0;
+
+    case WM_GETMINMAXINFO: {
+        MINMAXINFO* mmi = (MINMAXINFO*)lParam;
+        mmi->ptMinTrackSize.x = S(MIN_WIN_WIDTH);
+        mmi->ptMinTrackSize.y = S(MIN_WIN_HEIGHT);
+        return 0;
+    }
+
+    case 0x02E0: /* WM_DPICHANGED：拖移至不同縮放比例螢幕時即時重建銳利字型 */
+        g_dpi = HIWORD(wParam);
+        if (g_dpi < 96) g_dpi = 96;
+        CreateScaledFonts();
+        ApplyFontsToControls();
+        {
+            const RECT* prc = (const RECT*)lParam;
+            if (prc) {
+                SetWindowPos(hwnd, NULL,
+                    prc->left, prc->top,
+                    prc->right - prc->left, prc->bottom - prc->top,
+                    SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+        }
+        LayoutControls(hwnd);
+        InvalidateRect(hwnd, NULL, TRUE);
+        return 0;
+
+    case WM_ERASEBKGND:
+        return 1; /* 已使用雙緩衝繪製，抑制閃爍 */
 
     case WM_COMMAND: {
         UINT id   = LOWORD(wParam);
         UINT code = HIWORD(wParam);
 
-        /* 搜尋輸入框文字變動時即時篩選 */
         if (id == ID_VOCAB_SEARCH && code == EN_CHANGE) {
             RefreshVocabList(hwnd, g_vocab_selected_word);
             return 0;
         }
 
-        /* 單字庫清單點擊切換目前預覽單字 */
         if (id == ID_VOCAB_LIST && code == LBN_SELCHANGE) {
             int sel = (int)SendMessageW(g_hVocabList, LB_GETCURSEL, 0, 0);
             if (sel >= 0 && sel < g_vocab_visible_count) {
@@ -1197,12 +1510,11 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                     ShowWindow(g_hVocabHeart, SW_SHOW);
                     InvalidateRect(g_hVocabHeart, NULL, TRUE);
                 }
-                InvalidateRect(hwnd, NULL, TRUE);
+                InvalidateRect(hwnd, NULL, FALSE);
             }
             return 0;
         }
 
-        /* 功能 2 & 3：四選一選項按鈕點擊作答 */
         if (id >= ID_CHOICE_OPT_0 && id <= ID_CHOICE_OPT_3) {
             if (g_choice_has_q && !g_choice_answered) {
                 int i;
@@ -1217,17 +1529,17 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 }
                 InvalidateRect(g_hStatsWrong, NULL, TRUE);
                 UpdateHeaderAndStatus();
-                InvalidateRect(hwnd, NULL, TRUE);
+                InvalidateRect(hwnd, NULL, FALSE);
             }
             return 0;
         }
 
         switch (id) {
-        case ID_NAV_VOCAB:     SwitchPage(hwnd, PAGE_VOCAB, 0); return 0;
-        case ID_NAV_FAVORITES: SwitchPage(hwnd, PAGE_VOCAB, 1); return 0;
-        case ID_NAV_ENG_CHT:   SwitchPage(hwnd, PAGE_CHOICE_ENG_CHT, 0); return 0;
-        case ID_NAV_CHT_ENG:   SwitchPage(hwnd, PAGE_CHOICE_CHT_ENG, 0); return 0;
-        case ID_NAV_SPELLING:  SwitchPage(hwnd, PAGE_SPELLING, 0); return 0;
+        case ID_NAV_VOCAB:      SwitchPage(hwnd, PAGE_VOCAB, 0); return 0;
+        case ID_NAV_FAVORITES:  SwitchPage(hwnd, PAGE_VOCAB, 1); return 0;
+        case ID_NAV_ENG_CHT:    SwitchPage(hwnd, PAGE_CHOICE_ENG_CHT, 0); return 0;
+        case ID_NAV_CHT_ENG:    SwitchPage(hwnd, PAGE_CHOICE_CHT_ENG, 0); return 0;
+        case ID_NAV_SPELLING:   SwitchPage(hwnd, PAGE_SPELLING, 0); return 0;
 
         case ID_VOCAB_CLEAR:
             if (g_hVocabSearch) {
@@ -1251,7 +1563,6 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             return 0;
 
         case ID_QUIZ_HEART: {
-            /* 功能 5：於測驗題目中點擊右上角愛心 Icon，即時寫入 JSON 並更新介面 */
             int w_idx = GetCurrentQuizWordIndex();
             if (w_idx >= 0 && w_idx < g_vocab.count) {
                 Favorite_Toggle(&g_vocab, w_idx);
@@ -1284,7 +1595,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         case ID_SPELL_HINT:
             if (g_spell_has_q && !g_spell_answered) {
                 QuizSpell_NextHint(&g_vocab, &g_spell_q);
-                InvalidateRect(hwnd, NULL, TRUE);
+                InvalidateRect(hwnd, NULL, FALSE);
                 SetFocus(g_hSpellInput);
             }
             return 0;
@@ -1330,7 +1641,21 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
     case WM_PAINT: {
         PAINTSTRUCT ps;
         HDC hdc = BeginPaint(hwnd, &ps);
-        PaintMainWindow(hwnd, hdc);
+        RECT rc;
+        int w, h;
+        GetClientRect(hwnd, &rc);
+        w = rc.right - rc.left;
+        h = rc.bottom - rc.top;
+        if (w > 0 && h > 0) {
+            HDC memDC = CreateCompatibleDC(hdc);
+            HBITMAP memBmp = CreateCompatibleBitmap(hdc, w, h);
+            HBITMAP oldBmp = (HBITMAP)SelectObject(memDC, memBmp);
+            PaintMainWindow(hwnd, memDC);
+            BitBlt(hdc, 0, 0, w, h, memDC, 0, 0, SRCCOPY);
+            SelectObject(memDC, oldBmp);
+            DeleteObject(memBmp);
+            DeleteDC(memDC);
+        }
         EndPaint(hwnd, &ps);
         return 0;
     }
@@ -1348,35 +1673,44 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR lpCmdLin
     WNDCLASSW wc;
     HWND hwnd;
     MSG msg;
-    int screen_w, screen_h, pos_x, pos_y;
+    int screen_w, screen_h, init_w, init_h, pos_x, pos_y;
 
     (void)hPrevInstance;
     (void)lpCmdLine;
+
+    /* 第一時間啟用 Per-Monitor V2 HiDPI 感知，確保高解析度螢幕文字完全銳利 */
+    EnableHiDpiAwareness();
+    g_dpi = QueryWindowDpi(NULL);
 
     Favorite_LoadFromJson(&g_vocab, "data/toeic_words.json");
     QuizChoice_Init();
     QuizStats_Reset(&g_stats);
 
     ZeroMemory(&wc, sizeof(wc));
+    wc.style         = CS_HREDRAW | CS_VREDRAW;
     wc.lpfnWndProc   = WndProc;
     wc.hInstance     = hInstance;
     wc.lpszClassName = CLASS_NAME;
     wc.hCursor       = LoadCursor(NULL, IDC_ARROW);
-    wc.hbrBackground = CreateSolidBrush(CLR_BG_MAIN);
+    wc.hbrBackground = NULL;
 
     RegisterClassW(&wc);
 
     screen_w = GetSystemMetrics(SM_CXSCREEN);
     screen_h = GetSystemMetrics(SM_CYSCREEN);
-    pos_x = (screen_w - APP_WIN_WIDTH) / 2;
-    pos_y = (screen_h - APP_WIN_HEIGHT) / 2;
+    init_w   = S(BASE_WIN_WIDTH);
+    init_h   = S(BASE_WIN_HEIGHT);
+    if (init_w > screen_w - 60) init_w = screen_w - 60;
+    if (init_h > screen_h - 80) init_h = screen_h - 80;
+    pos_x = (screen_w - init_w) / 2;
+    pos_y = (screen_h - init_h) / 2;
     if (pos_x < 0) pos_x = 0;
     if (pos_y < 0) pos_y = 0;
 
     hwnd = CreateWindowExW(
         0, CLASS_NAME, L"TOEIC 多益單字練習 APP",
-        WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
-        pos_x, pos_y, APP_WIN_WIDTH, APP_WIN_HEIGHT,
+        WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+        pos_x, pos_y, init_w, init_h,
         NULL, NULL, hInstance, NULL
     );
 
@@ -1386,10 +1720,20 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR lpCmdLin
     UpdateWindow(hwnd);
 
     while (GetMessageW(&msg, NULL, 0, 0) > 0) {
+        /* 全域快捷鍵：任意焦點下按 F11 切換全螢幕，Esc 退出全螢幕 */
+        if (msg.message == WM_KEYDOWN) {
+            if (msg.wParam == VK_F11) {
+                ToggleFullscreen(hwnd);
+                continue;
+            }
+            if (msg.wParam == VK_ESCAPE && g_is_fullscreen) {
+                ToggleFullscreen(hwnd);
+                continue;
+            }
+        }
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
 
-    DeleteObject(wc.hbrBackground);
     return (int)msg.wParam;
 }
