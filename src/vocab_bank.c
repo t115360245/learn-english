@@ -6,7 +6,9 @@
 #include "vocab_bank.h"
 
 /*
- * [Master 初始骨架預設檔 - 待組員 A 於 feat/vocab-and-choice 分支實作]
+ * [組員 A 負責模組一] src/vocab_bank.c
+ * 功能 1：單字庫瀏覽、愛心最愛篩選、中英文關鍵字搜尋、A-Z 遞迴快速排序 (QuickSort) 與二分搜尋
+ * 課堂技術應用：Struct 結構指標操作、陣列 (Array)、迴圈 (for/while)、字串處理、遞迴 (QuickSort，第二段落實作)
  */
 
 int VocabBank_Query(
@@ -28,14 +30,24 @@ int VocabBank_Query(
     return out_count;
 }
 
+/*
+ * 將單字結構資料格式化為單字庫清單顯示列 (UTF-8 字串)
+ * 課堂技術：Struct 結構指標 (const VocabWord*) 與條件判斷
+ * - 若 is_favorite != 0，前綴加上實心愛心 "[♥]"
+ * - 否則前綴加上空心愛心 "[♡]"
+ */
 void VocabBank_FormatRow(
     const VocabWord* word,
     char*            out_buf,
     int              buf_size
 ) {
+    const char* heart_icon;
+
     if (!word || !out_buf || buf_size <= 0) return;
-    snprintf(out_buf, (size_t)buf_size, "%s (%s) %s",
-             word->english, word->pos, word->chinese);
+
+    heart_icon = (word->is_favorite != 0) ? "[♥]" : "[♡]";
+    snprintf(out_buf, (size_t)buf_size, "%s %s (%s) %s",
+             heart_icon, word->english, word->pos, word->chinese);
 }
 
 int VocabBank_BinarySearchExact(
