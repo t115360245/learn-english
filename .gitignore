@@ -1,0 +1,22 @@
+# Visual Studio 暫存與編譯輸出目錄 (避免組員互相提交二進位檔造成衝突)
+.vs/
+x64/
+Win32/
+Debug/
+Release/
+ipch/
+*.VC.db
+*.VC.VC.opendb
+*.suo
+*.user
+*.userosscache
+*.sln.docstates
+*.obj
+*.pdb
+*.ilk
+*.exe
+*.aps
+*.ncb
+*.opendb
+*.sdf
+*.cachefile

@@ -1,0 +1,322 @@
+[
+  {
+    "id": 1,
+    "english": "accommodate",
+    "pos": "v.",
+    "chinese": "容納；配合；提供住宿",
+    "example": "The conference hall can accommodate up to 500 guests.",
+    "is_favorite": 1
+  },
+  {
+    "id": 2,
+    "english": "agenda",
+    "pos": "n.",
+    "chinese": "議程；待辦事項",
+    "example": "Please review the meeting agenda before tomorrow morning.",
+    "is_favorite": 0
+  },
+  {
+    "id": 3,
+    "english": "allocate",
+    "pos": "v.",
+    "chinese": "分配；撥出（經費或資源）",
+    "example": "The board decided to allocate more funds to research.",
+    "is_favorite": 1
+  },
+  {
+    "id": 4,
+    "english": "applicant",
+    "pos": "n.",
+    "chinese": "申請人；應徵者",
+    "example": "Every applicant must submit a resume and cover letter.",
+    "is_favorite": 0
+  },
+  {
+    "id": 5,
+    "english": "authorize",
+    "pos": "v.",
+    "chinese": "授權；批准",
+    "example": "Only the manager can authorize refunds over $100.",
+    "is_favorite": 0
+  },
+  {
+    "id": 6,
+    "english": "banquet",
+    "pos": "n.",
+    "chinese": "宴會；盛宴",
+    "example": "The annual awards banquet will be held at the Grand Hotel.",
+    "is_favorite": 0
+  },
+  {
+    "id": 7,
+    "english": "benchmark",
+    "pos": "n.",
+    "chinese": "基準；標竿",
+    "example": "Our customer service sets a high benchmark for the industry.",
+    "is_favorite": 0
+  },
+  {
+    "id": 8,
+    "english": "budget",
+    "pos": "n.",
+    "chinese": "預算",
+    "example": "We completed the marketing campaign within the approved budget.",
+    "is_favorite": 0
+  },
+  {
+    "id": 9,
+    "english": "candidate",
+    "pos": "n.",
+    "chinese": "候選人；應徵者",
+    "example": "She is the most qualified candidate for the director position.",
+    "is_favorite": 0
+  },
+  {
+    "id": 10,
+    "english": "collaborate",
+    "pos": "v.",
+    "chinese": "合作；協作",
+    "example": "Our design team will collaborate with an overseas agency.",
+    "is_favorite": 0
+  },
+  {
+    "id": 11,
+    "english": "commute",
+    "pos": "v.",
+    "chinese": "通勤",
+    "example": "Many employees commute to the downtown office by subway.",
+    "is_favorite": 0
+  },
+  {
+    "id": 12,
+    "english": "compensate",
+    "pos": "v.",
+    "chinese": "補償；賠償；付報酬",
+    "example": "The airline offered vouchers to compensate passengers for the delay.",
+    "is_favorite": 1
+  },
+  {
+    "id": 13,
+    "english": "comply",
+    "pos": "v.",
+    "chinese": "遵守；依從",
+    "example": "All factories must comply with environmental safety regulations.",
+    "is_favorite": 0
+  },
+  {
+    "id": 14,
+    "english": "confidential",
+    "pos": "adj.",
+    "chinese": "機密的；保密的",
+    "example": "Please keep all client financial records strictly confidential.",
+    "is_favorite": 0
+  },
+  {
+    "id": 15,
+    "english": "confirm",
+    "pos": "v.",
+    "chinese": "確認；證實",
+    "example": "Could you please confirm your flight reservation by Friday?",
+    "is_favorite": 0
+  },
+  {
+    "id": 16,
+    "english": "contract",
+    "pos": "n.",
+    "chinese": "合約；契約",
+    "example": "Both parties signed the renewal contract yesterday afternoon.",
+    "is_favorite": 0
+  },
+  {
+    "id": 17,
+    "english": "deadline",
+    "pos": "n.",
+    "chinese": "截止期限",
+    "example": "The deadline for submitting expense reports is the 25th.",
+    "is_favorite": 0
+  },
+  {
+    "id": 18,
+    "english": "deficit",
+    "pos": "n.",
+    "chinese": "赤字；虧損；不足額",
+    "example": "The company reduced unnecessary spending to cut its budget deficit.",
+    "is_favorite": 0
+  },
+  {
+    "id": 19,
+    "english": "delegate",
+    "pos": "v.",
+    "chinese": "委派（任務）；授權",
+    "example": "A good team leader knows how to delegate tasks effectively.",
+    "is_favorite": 0
+  },
+  {
+    "id": 20,
+    "english": "demonstrate",
+    "pos": "v.",
+    "chinese": "示範；展示；證明",
+    "example": "The representative will demonstrate the new software features.",
+    "is_favorite": 0
+  },
+  {
+    "id": 21,
+    "english": "eligible",
+    "pos": "adj.",
+    "chinese": "有資格的；符合條件的",
+    "example": "Full-time staff are eligible for medical and dental benefits.",
+    "is_favorite": 1
+  },
+  {
+    "id": 22,
+    "english": "endorse",
+    "pos": "v.",
+    "chinese": "背書；贊同；代言",
+    "example": "Several famous athletes endorse this brand of running shoes.",
+    "is_favorite": 0
+  },
+  {
+    "id": 23,
+    "english": "evaluate",
+    "pos": "v.",
+    "chinese": "評估；評價",
+    "example": "Supervisors evaluate employee performance twice a year.",
+    "is_favorite": 0
+  },
+  {
+    "id": 24,
+    "english": "executive",
+    "pos": "n.",
+    "chinese": "高階主管；行政人員",
+    "example": "The chief executive announced record profits this quarter.",
+    "is_favorite": 0
+  },
+  {
+    "id": 25,
+    "english": "expedite",
+    "pos": "v.",
+    "chinese": "加快；促進（進度）",
+    "example": "We paid an extra fee to expedite international shipping.",
+    "is_favorite": 1
+  },
+  {
+    "id": 26,
+    "english": "feasible",
+    "pos": "adj.",
+    "chinese": "可行的；行得通的",
+    "example": "The engineering team proposed a feasible solution to the issue.",
+    "is_favorite": 0
+  },
+  {
+    "id": 27,
+    "english": "fluctuate",
+    "pos": "v.",
+    "chinese": "波動；起伏",
+    "example": "Raw material prices tend to fluctuate throughout the year.",
+    "is_favorite": 0
+  },
+  {
+    "id": 28,
+    "english": "guarantee",
+    "pos": "v.",
+    "chinese": "保證；擔保",
+    "example": "All laptops come with a two-year manufacturer guarantee.",
+    "is_favorite": 0
+  },
+  {
+    "id": 29,
+    "english": "implement",
+    "pos": "v.",
+    "chinese": "實施；執行；落實",
+    "example": "The human resources department will implement the new policy in May.",
+    "is_favorite": 0
+  },
+  {
+    "id": 30,
+    "english": "incentive",
+    "pos": "n.",
+    "chinese": "獎勵；誘因；激勵措施",
+    "example": "Sales representatives receive a cash bonus as a performance incentive.",
+    "is_favorite": 0
+  },
+  {
+    "id": 31,
+    "english": "inventory",
+    "pos": "n.",
+    "chinese": "庫存；存貨盤點",
+    "example": "The warehouse closes for two days every December to check inventory.",
+    "is_favorite": 0
+  },
+  {
+    "id": 32,
+    "english": "invoice",
+    "pos": "n.",
+    "chinese": "發票；請款單",
+    "example": "Payment is due within thirty days of receiving the invoice.",
+    "is_favorite": 0
+  },
+  {
+    "id": 33,
+    "english": "itinerary",
+    "pos": "n.",
+    "chinese": "行程表；旅遊路線",
+    "example": "The assistant e-mailed the business trip itinerary to everyone.",
+    "is_favorite": 1
+  },
+  {
+    "id": 34,
+    "english": "mandatory",
+    "pos": "adj.",
+    "chinese": "強制的；必修的；義務的",
+    "example": "Attendance at Friday's safety orientation is mandatory for new hires.",
+    "is_favorite": 0
+  },
+  {
+    "id": 35,
+    "english": "merchandise",
+    "pos": "n.",
+    "chinese": "商品；貨物",
+    "example": "Damaged merchandise can be exchanged within fourteen days.",
+    "is_favorite": 0
+  },
+  {
+    "id": 36,
+    "english": "negotiate",
+    "pos": "v.",
+    "chinese": "談判；協商；議價",
+    "example": "Our purchasing team managed to negotiate a better wholesale rate.",
+    "is_favorite": 0
+  },
+  {
+    "id": 37,
+    "english": "postpone",
+    "pos": "v.",
+    "chinese": "延期；延後",
+    "example": "Due to the heavy storm, we had to postpone the outdoor event.",
+    "is_favorite": 0
+  },
+  {
+    "id": 38,
+    "english": "prerequisite",
+    "pos": "n.",
+    "chinese": "先決條件；必備條件",
+    "example": "Fluency in English is a prerequisite for the overseas assignment.",
+    "is_favorite": 0
+  },
+  {
+    "id": 39,
+    "english": "reimburse",
+    "pos": "v.",
+    "chinese": "核銷；報支；償還（費用）",
+    "example": "The company will reimburse your travel and hotel expenses.",
+    "is_favorite": 1
+  },
+  {
+    "id": 40,
+    "english": "tentative",
+    "pos": "adj.",
+    "chinese": "暫定的；初步的",
+    "example": "We have set a tentative launch date for mid-November.",
+    "is_favorite": 0
+  }
+]
