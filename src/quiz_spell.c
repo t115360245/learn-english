@@ -19,11 +19,32 @@
 /* 靜態旗標：確保亂數種子僅在首次抽題時初始化一次 */
 static int s_rng_initialized = 0;
 
+/* 判斷是否為需原樣保留的分隔字元（空白與連字號不以底線遮蔽） */
+static int IsDisplayPassthroughChar(char c) {
+    return (c == ' ' || c == '-');
+}
+
 /*
- * 依據提示等級產生遮罩提示字串（課堂技術：switch-case 狀態切換）
- * - level 0：全底線加字數，例如 "_ _ _ _ _ _  (6 字母)"
- * - level 1：顯示字首字母（長度 >= 4 時同時顯示字尾），例如 "b _ _ _ _ t  (6 字母)"
- * - level 2：顯示字首、字尾以及所有偶數索引 (i % 2 == 0) 字母，例如 "b _ d _ e t  (6 字母)"
+ * 依據提示等級判斷第 index 個字元是否應揭露：
+ * - level 0：全部遮蔽為底線
+ * - level 1：顯示字首字母（單字總長度 >= 4 時同時顯示字尾）
+ * - level 2：顯示字首、字尾以及所有偶數索引 (index % 2 == 0) 字母
+ */
+static int ShouldRevealChar(int index, int len, int hint_level) {
+    switch (hint_level) {
+        case 0:
+            return 0;
+        case 1:
+            return (index == 0 || (len >= 4 && index == len - 1));
+        case 2:
+        default:
+            return (index == 0 || index == len - 1 || (index % 2 == 0));
+    }
+}
+
+/*
+ * 依據提示等級產生遮罩提示字串（課堂技術：函式模組化、switch-case 狀態切換）
+ * 連字號 '-' 與空白 ' ' 會原樣顯示且不計入字母數量，提升使用者輸入體驗。
  */
 static void BuildMaskedHint(const char* word, int hint_level, char* out_buf, int buf_size) {
     int len = 0;
@@ -37,8 +58,6 @@ static void BuildMaskedHint(const char* word, int hint_level, char* out_buf, int
 
     len = (int)strlen(word);
     for (i = 0; i < len && pos < buf_size - 1; i++) {
-        int show_char = 0;
-
         if (i > 0 && pos < buf_size - 1) {
             out_buf[pos++] = ' ';
         }
@@ -46,25 +65,13 @@ static void BuildMaskedHint(const char* word, int hint_level, char* out_buf, int
             break;
         }
 
-        switch (hint_level) {
-            case 0:
-                show_char = 0;
-                break;
-            case 1:
-                if (i == 0 || (len >= 4 && i == len - 1)) {
-                    show_char = 1;
-                }
-                break;
-            case 2:
-            default:
-                if (i == 0 || i == len - 1 || (i % 2 == 0)) {
-                    show_char = 1;
-                }
-                break;
+        if (IsDisplayPassthroughChar(word[i])) {
+            /* 連字號 '-' 與空白原樣顯示，不以底線遮蔽、不計入字母數 */
+            out_buf[pos++] = word[i];
+        } else {
+            out_buf[pos++] = ShouldRevealChar(i, len, hint_level) ? word[i] : '_';
+            letter_count++;
         }
-
-        out_buf[pos++] = show_char ? word[i] : '_';
-        letter_count++;
     }
     out_buf[pos] = '\0';
 
