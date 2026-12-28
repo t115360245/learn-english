@@ -1,6 +1,7 @@
 #ifndef _CRT_SECURE_NO_WARNINGS
 #define _CRT_SECURE_NO_WARNINGS
 #endif
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -131,11 +132,67 @@ void QuizSpell_NextHint(
     (void)inout_question;
 }
 
+/* 判斷是否為需略過的空白字元 */
+static int IsTrimWhitespace(char c) {
+    return (c == ' ' || c == '\t' || c == '\r' || c == '\n');
+}
+
+/*
+ * 驗證使用者拼字答案（字元指標前後去空白 + tolower 不分大小寫精確比對）
+ * 相符回傳 1，不符或輸入無效回傳 0。
+ */
 int QuizSpell_CheckAnswer(
     const VocabList*     list,
     const SpellQuestion* question,
     const char*          user_input
 ) {
-    if (!list || !question || !user_input) return 0;
-    return (strcmp(list->words[question->target_word_index].english, user_input) == 0) ? 1 : 0;
+    const char* start = NULL;
+    const char* end = NULL;
+    const char* target = NULL;
+    size_t trimmed_len = 0;
+    size_t target_len = 0;
+    size_t i;
+
+    /* 參數與索引範圍合法性檢查 */
+    if (!list || !question || !user_input) {
+        return 0;
+    }
+    if (question->target_word_index < 0 || question->target_word_index >= list->count) {
+        return 0;
+    }
+
+    /* 略過開頭空白字元 (' ', '\t', '\r', '\n') */
+    start = user_input;
+    while (*start != '\0' && IsTrimWhitespace(*start)) {
+        start++;
+    }
+
+    /* 若清理開頭後已到字串結尾，代表輸入全為空白 */
+    if (*start == '\0') {
+        return 0;
+    }
+
+    /* 從字串結尾往前略過結尾空白字元 */
+    end = start + strlen(start);
+    while (end > start && IsTrimWhitespace(*(end - 1))) {
+        end--;
+    }
+
+    trimmed_len = (size_t)(end - start);
+    target = list->words[question->target_word_index].english;
+    target_len = strlen(target);
+
+    /* 長度不同直接判定不符（避免前綴誤判） */
+    if (trimmed_len != target_len) {
+        return 0;
+    }
+
+    /* 逐字元轉小寫進行不分大小寫精確比對 */
+    for (i = 0; i < trimmed_len; i++) {
+        if (tolower((unsigned char)start[i]) != tolower((unsigned char)target[i])) {
+            return 0;
+        }
+    }
+
+    return 1;
 }
