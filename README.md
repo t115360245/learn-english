@@ -20,3 +20,8 @@
 1. 點擊兩下開啟 `ToeicApp.sln`。
 2. 上方組態選擇 `Debug` / `x64`。
 3. 按下 **F5**（或 `Ctrl + F5`）即可編譯並啟動視窗程式。
+
+## 單字庫資料來源與授權聲明
+本專案 `data/toeic_words.json` 共收錄 **6,730 筆**多益分級單字（含繁體中文釋義、中英雙語例句，並結合 CEFR-J A1～C2 能力等級標註，可於搜尋框輸入 `B1`、`B2`、`C1`、`T600` 等進行篩選）：
+* [syusuke520/phrase-ledger-toeic-words](https://github.com/syusuke520/phrase-ledger-toeic-words)（CC BY-SA 4.0，詞表基礎源自 NGSL / TSL / BSL / NAWL）
+* [openlanguageprofiles/olp-en-cefrj](https://github.com/openlanguageprofiles/olp-en-cefrj)（CEFR-J Vocabulary Profile v1.5 by Tono Laboratory, TUFS & Octanove Vocabulary Profile C1/C2 v1.0, CC BY-SA 4.0）

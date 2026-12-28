@@ -433,7 +433,13 @@ static void RefreshVocabList(HWND hwnd, int keep_word_index) {
         MAX_WORDS
     );
 
+    SendMessageW(g_hVocabList, WM_SETREDRAW, FALSE, 0);
     SendMessageW(g_hVocabList, LB_RESETCONTENT, 0, 0);
+    if (g_vocab_visible_count > 0) {
+        SendMessageW(g_hVocabList, LB_INITSTORAGE,
+            (WPARAM)g_vocab_visible_count,
+            (LPARAM)((size_t)g_vocab_visible_count * 72));
+    }
     for (i = 0; i < g_vocab_visible_count; ++i) {
         int word_idx = g_vocab_indices[i];
         char row_utf8[320];
@@ -447,6 +453,8 @@ static void RefreshVocabList(HWND hwnd, int keep_word_index) {
             new_sel = i;
         }
     }
+    SendMessageW(g_hVocabList, WM_SETREDRAW, TRUE, 0);
+    InvalidateRect(g_hVocabList, NULL, TRUE);
 
     if (g_vocab_visible_count > 0) {
         if (new_sel < 0) new_sel = 0;
@@ -979,7 +987,7 @@ static void PaintChoiceQuizPage(HDC hdc) {
         wchar_t cht_w[MAX_CHT_LEN];
         wchar_t ex_w[MAX_EX_LEN];
         wchar_t fb_w[320];
-        wchar_t ex_line[320];
+        wchar_t ex_line[MAX_EX_LEN + 32];
         RECT rcFb = { 48, 434, 718, 468 };
         RECT rcEx = { 48, 470, 718, 536 };
 
@@ -997,7 +1005,7 @@ static void PaintChoiceQuizPage(HDC hdc) {
         SelectObject(hdc, g_fontSub);
         DrawTextW(hdc, fb_w, -1, &rcFb, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
 
-        swprintf(ex_line, 320, L"例句：%s", ex_w);
+        swprintf(ex_line, MAX_EX_LEN + 32, L"例句：%s", ex_w);
         SetTextColor(hdc, CLR_TEXT_MUTED);
         SelectObject(hdc, g_fontSmall);
         DrawTextW(hdc, ex_line, -1, &rcEx, DT_LEFT | DT_WORDBREAK);
@@ -1071,7 +1079,7 @@ static void PaintSpellingQuizPage(HDC hdc) {
         wchar_t eng_w[MAX_ENG_LEN];
         wchar_t ex_w[MAX_EX_LEN];
         wchar_t fb_w[320];
-        wchar_t ex_line[320];
+        wchar_t ex_line[MAX_EX_LEN + 32];
         RECT rcFb = { 48, 408, 718, 444 };
         RECT rcEx = { 48, 452, 718, 530 };
 
@@ -1088,7 +1096,7 @@ static void PaintSpellingQuizPage(HDC hdc) {
         SelectObject(hdc, g_fontSub);
         DrawTextW(hdc, fb_w, -1, &rcFb, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
 
-        swprintf(ex_line, 320, L"例句：%s", ex_w);
+        swprintf(ex_line, MAX_EX_LEN + 32, L"例句：%s", ex_w);
         SetTextColor(hdc, CLR_TEXT_MUTED);
         SelectObject(hdc, g_fontSmall);
         DrawTextW(hdc, ex_line, -1, &rcEx, DT_LEFT | DT_WORDBREAK);
