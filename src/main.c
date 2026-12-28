@@ -35,8 +35,6 @@
 #define CLR_SUBCARD_BG   RGB(248, 250, 252)
 #define CLR_CARD_BORDER  RGB(218, 226, 236)
 #define CLR_HEADER_BG    RGB(30, 58, 138)
-#define CLR_HEADER_BTN   RGB(51, 82, 168)
-#define CLR_HEADER_BDR   RGB(96, 130, 214)
 #define CLR_PRIMARY      RGB(37, 99, 235)
 #define CLR_PRIMARY_DARK RGB(29, 78, 216)
 #define CLR_TEXT_MAIN    RGB(30, 41, 59)
@@ -58,7 +56,6 @@ enum {
     ID_NAV_CHT_ENG,
     ID_NAV_SPELLING,
     ID_NAV_FAVORITES,
-    ID_BTN_FULLSCREEN,
     ID_STATUS_BAR,
 
     /* 功能 1：單字庫瀏覽控制項 */
@@ -155,7 +152,6 @@ static HWND g_hNavEngCht     = NULL;
 static HWND g_hNavChtEng     = NULL;
 static HWND g_hNavSpell      = NULL;
 static HWND g_hNavFav        = NULL;
-static HWND g_hBtnFullscreen = NULL;
 static HWND g_hStatus        = NULL;
 
 /* 功能 1：單字庫頁控制項 */
@@ -319,12 +315,6 @@ static void ToggleFullscreen(HWND hwnd) {
         SetWindowPos(hwnd, NULL, 0, 0, 0, 0,
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
     }
-
-    if (g_hBtnFullscreen) {
-        SetWindowTextW(g_hBtnFullscreen,
-            g_is_fullscreen ? L"\x2715 退出全螢幕 (Esc)" : L"\x26F6 全螢幕 (F11)");
-        InvalidateRect(g_hBtnFullscreen, NULL, TRUE);
-    }
 }
 
 /* 響應式重新排版所有控制項與卡片座標 (支援任意視窗縮放、最大化與全螢幕) */
@@ -352,13 +342,6 @@ static void LayoutControls(HWND hwnd) {
     g_rcHeader.top    = 0;
     g_rcHeader.right  = W;
     g_rcHeader.bottom = hdrH;
-
-    /* 頂部標題列右側：全螢幕切換按鈕 */
-    {
-        int fsW = S(162);
-        int fsH = S(34);
-        MoveWindow(g_hBtnFullscreen, W - pad - fsW, (hdrH - fsH) / 2, fsW, fsH, TRUE);
-    }
 
     /* 頂部 5 顆導覽分頁按鈕 (隨寬度自動等比延伸) */
     innerW  = W - 2 * pad;
@@ -544,14 +527,14 @@ static void UpdateHeaderAndStatus(void) {
     if (g_hStatus) {
         if (g_current_page == PAGE_VOCAB) {
             swprintf(status_text, 256,
-                L"  題庫總單字：%d 字   |   \x2665 不太會的單字：%d 字   |   提示：可搜尋 B1/B2/C1/T600，按 F11 切換全螢幕",
+                L"  題庫總單字：%d 字   |   \x2665 不太會的單字：%d 字   |   提示：可搜尋 B1 / B2 / C1 / T600",
                 g_vocab.count, fav_count);
         } else {
             char summary_utf8[200];
             wchar_t summary_wide[200];
             QuizStats_FormatSummary(&g_stats, summary_utf8, sizeof(summary_utf8));
             Utf8ToWide(summary_utf8, summary_wide, 200);
-            swprintf(status_text, 256, L"  %s   |   \x2665 不太會的單字：%d 字   |   F11 全螢幕",
+            swprintf(status_text, 256, L"  %s   |   \x2665 不太會的單字：%d 字",
                 summary_wide, fav_count);
         }
         SetWindowTextW(g_hStatus, status_text);
@@ -850,14 +833,7 @@ static void DrawOwnerButton(const DRAWITEMSTRUCT* dis) {
     if (pen_width < 1) pen_width = 1;
     text[0] = L'\0';
 
-    if (id == ID_BTN_FULLSCREEN) {
-        parent_bg  = g_brushHdr;
-        fill_clr   = CLR_HEADER_BTN;
-        border_clr = CLR_HEADER_BDR;
-        text_clr   = RGB(255, 255, 255);
-        use_font   = g_fontSmall;
-        GetWindowTextW(dis->hwndItem, text, 280);
-    } else if (id == ID_VOCAB_HEART) {
+    if (id == ID_VOCAB_HEART) {
         int is_fav = (g_vocab_selected_word >= 0 && g_vocab_selected_word < g_vocab.count)
             ? g_vocab.words[g_vocab_selected_word].is_favorite : 0;
         parent_bg = CreateSolidBrush(CLR_SUBCARD_BG);
@@ -1050,11 +1026,6 @@ static void SwitchPage(HWND hwnd, AppPage page, int only_fav_vocab) {
 static void CreateLayoutControls(HWND hwnd) {
     HINSTANCE hInst = (HINSTANCE)GetWindowLongPtrW(hwnd, GWLP_HINSTANCE);
     int i;
-
-    /* 標題列全螢幕按鈕 */
-    g_hBtnFullscreen = CreateWindowW(L"BUTTON", L"\x26F6 全螢幕 (F11)",
-        WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
-        0, 0, 100, 30, hwnd, (HMENU)(INT_PTR)ID_BTN_FULLSCREEN, hInst, NULL);
 
     /* 頂部 5 顆導覽按鈕 */
     g_hNavVocab = CreateWindowW(L"BUTTON", L"1. 單字庫瀏覽",
@@ -1565,7 +1536,6 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         }
 
         switch (id) {
-        case ID_BTN_FULLSCREEN: ToggleFullscreen(hwnd); return 0;
         case ID_NAV_VOCAB:      SwitchPage(hwnd, PAGE_VOCAB, 0); return 0;
         case ID_NAV_FAVORITES:  SwitchPage(hwnd, PAGE_VOCAB, 1); return 0;
         case ID_NAV_ENG_CHT:    SwitchPage(hwnd, PAGE_CHOICE_ENG_CHT, 0); return 0;
