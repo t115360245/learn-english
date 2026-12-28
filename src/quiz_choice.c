@@ -56,6 +56,9 @@ void QuizChoice_Init(void) {
 /*
  * 產生一題四選一選擇題 (支援英文選中文 / 中文選英文)
  * 課堂技術：Struct 結構指標、陣列、while/for 迴圈、亂數抽題與 Fisher-Yates 洗牌
+ * - only_favorites != 0：正解僅從愛心單字 (is_favorite != 0) 抽出，若無愛心單字回傳 0；
+ *   干擾選項仍從全題庫 (0 ~ list->count - 1) 補齊，確保只有 1 個愛心單字也能湊滿四選一。
+ * - avoid_word_index >= 0 且候選池大於 1 筆時，排除上一題單字，避免連續重複抽題。
  */
 int QuizChoice_Generate(
     const VocabList* list,
@@ -64,12 +67,11 @@ int QuizChoice_Generate(
     int              avoid_word_index,
     ChoiceQuestion*  out_question
 ) {
+    int candidates[MAX_WORDS];
+    int candidate_count = 0;
     int target_idx;
     int filled = 0;
     int i;
-
-    (void)only_favorites;
-    (void)avoid_word_index;
 
     /* 防呆檢查：單字庫至少需有 CHOICE_COUNT (4) 個單字才能組成四選一 */
     if (!list || !out_question || list->count < CHOICE_COUNT) {
@@ -79,15 +81,40 @@ int QuizChoice_Generate(
         return 0;
     }
 
+    /* 步驟 1：建立正解候選索引池 (依 only_favorites 決定是否僅限愛心單字) */
+    for (i = 0; i < list->count && candidate_count < MAX_WORDS; ++i) {
+        if (!only_favorites || list->words[i].is_favorite != 0) {
+            candidates[candidate_count++] = i;
+        }
+    }
+    if (candidate_count == 0) {
+        return 0;
+    }
+
     QuizChoice_Init();
     memset(out_question, 0, sizeof(ChoiceQuestion));
     out_question->mode = mode;
 
-    /* 步驟 1：從全題庫隨機選出正解單字索引 */
-    target_idx = rand() % list->count;
+    /* 步驟 2：隨機抽出正解單字索引；若候選池 > 1 筆則避免連續抽到 avoid_word_index */
+    if (candidate_count > 1 && avoid_word_index >= 0) {
+        int filtered[MAX_WORDS];
+        int filtered_count = 0;
+        for (i = 0; i < candidate_count; ++i) {
+            if (candidates[i] != avoid_word_index) {
+                filtered[filtered_count++] = candidates[i];
+            }
+        }
+        if (filtered_count > 0) {
+            target_idx = filtered[rand() % filtered_count];
+        } else {
+            target_idx = candidates[rand() % candidate_count];
+        }
+    } else {
+        target_idx = candidates[rand() % candidate_count];
+    }
     out_question->target_word_index = target_idx;
 
-    /* 步驟 2：先放入正解索引，再從全題庫隨機挑出 3 個互不重複的干擾選項 */
+    /* 步驟 3：先放入正解索引，再從全題庫 (0 ~ count-1) 隨機補齊 3 個互不重複干擾選項 */
     out_question->option_word_indices[filled++] = target_idx;
     while (filled < CHOICE_COUNT) {
         int cand = rand() % list->count;
@@ -96,10 +123,10 @@ int QuizChoice_Generate(
         }
     }
 
-    /* 步驟 3：使用 Fisher-Yates 洗牌演算法打亂 4 個選項順序 */
+    /* 步驟 4：使用 Fisher-Yates 洗牌演算法打亂 4 個選項順序 */
     fisher_yates_shuffle(out_question->option_word_indices, CHOICE_COUNT);
 
-    /* 步驟 4：找出洗牌後正解所在位置 (0 ~ 3) 並填入題目與各選項文字 */
+    /* 步驟 5：找出洗牌後正解所在位置 (0 ~ 3) 並填入題目與各選項文字 */
     if (mode == QUIZ_MODE_ENG_TO_CHT) {
         snprintf(out_question->prompt_text, sizeof(out_question->prompt_text),
                  "%s  (%s)", list->words[target_idx].english, list->words[target_idx].pos);
