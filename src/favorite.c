@@ -164,22 +164,75 @@ int Favorite_LoadFromJson(VocabList* list, const char* filepath) {
     return list->count;
 }
 
+/*
+ * 將目前單字庫 (包含最新的 is_favorite 愛心狀態) 透過 cJSON 序列化並寫回 JSON 檔案
+ */
 int Favorite_SaveToJson(const VocabList* list) {
-    (void)list;
-    /* 將於下一個 Commit 實作 cJSON 序列化與寫回檔案 */
-    return 1;
+    cJSON* root;
+    char* json_str;
+    FILE* fp;
+    size_t len;
+    size_t written;
+    int i;
+
+    if (!list || list->file_path[0] == '\0') return 0;
+
+    root = cJSON_CreateArray();
+    if (!root) return 0;
+
+    for (i = 0; i < list->count; ++i) {
+        const VocabWord* w = &list->words[i];
+        cJSON* item = cJSON_CreateObject();
+        if (!item) {
+            cJSON_Delete(root);
+            return 0;
+        }
+        cJSON_AddNumberToObject(item, "id",          w->id);
+        cJSON_AddStringToObject(item, "english",     w->english);
+        cJSON_AddStringToObject(item, "pos",         w->pos);
+        cJSON_AddStringToObject(item, "chinese",     w->chinese);
+        cJSON_AddStringToObject(item, "example",     w->example);
+        cJSON_AddNumberToObject(item, "is_favorite", w->is_favorite ? 1 : 0);
+        cJSON_AddItemToArray(root, item);
+    }
+
+    json_str = cJSON_Print(root);
+    cJSON_Delete(root);
+    if (!json_str) return 0;
+
+    fp = fopen(list->file_path, "wb");
+    if (!fp) {
+        cJSON_free(json_str);
+        return 0;
+    }
+
+    len = strlen(json_str);
+    written = fwrite(json_str, 1, len, fp);
+    if (written == len) {
+        fputc('\n', fp);
+    }
+    fclose(fp);
+    cJSON_free(json_str);
+
+    return (written == len) ? 1 : 0;
 }
 
+/*
+ * 切換指定單字的愛心狀態 (0 <-> 1) 並自動寫回 JSON 檔案
+ * 對應功能 5：於測驗題目右上角點擊愛心加入/移除「不太會的單字」
+ */
 int Favorite_Toggle(VocabList* list, int word_index) {
     if (!list || word_index < 0 || word_index >= list->count) return -1;
     list->words[word_index].is_favorite = !list->words[word_index].is_favorite;
+    Favorite_SaveToJson(list);
     return list->words[word_index].is_favorite;
 }
 
+/* 明確設定指定單字的愛心狀態並寫回 JSON 檔案 */
 int Favorite_Set(VocabList* list, int word_index, int fav_state) {
     if (!list || word_index < 0 || word_index >= list->count) return 0;
     list->words[word_index].is_favorite = (fav_state != 0) ? 1 : 0;
-    return 1;
+    return Favorite_SaveToJson(list);
 }
 
 int Favorite_Count(const VocabList* list) {
