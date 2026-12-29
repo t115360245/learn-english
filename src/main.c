@@ -73,6 +73,7 @@ enum {
 
     /* 功能 2、3、4、5：測驗共用、選擇題與拼字控制項 */
     ID_QUIZ_ONLY_FAV = 3001,
+    ID_QUIZ_ONLY_WRONG,
     ID_STATS_RESET,
     ID_STATS_WRONG,
     ID_QUIZ_HEART,
@@ -121,7 +122,9 @@ static int            g_vocab_visible_count  = 0;
 static int            g_vocab_selected_word  = -1;
 
 /* 測驗共用與選擇題狀態 */
+static char           g_stats_path[260]      = "data/stats.txt";
 static int            g_quiz_only_favorites  = 0;
+static int            g_quiz_only_wrong      = 0; /* 1 代表「只考錯過的」題池模式 */
 static int            g_round_index          = 0; /* 目前第幾題 (1 ~ ROUND_TOTAL_QUESTIONS) */
 static int            g_round_answered       = 0; /* 本回合已作答題數 (0 ~ 10，供進度條計算) */
 static int            g_round_correct        = 0; /* 本回合答對題數 */
@@ -197,6 +200,7 @@ static HWND g_hVocabSpeak     = NULL;
 
 /* 功能 2、3、4、5：測驗頁控制項 */
 static HWND g_hQuizOnlyFav              = NULL;
+static HWND g_hQuizOnlyWrong            = NULL;
 static HWND g_hStatsReset               = NULL;
 static HWND g_hStatsWrong               = NULL;
 static HWND g_hQuizHeart                = NULL;
@@ -219,6 +223,31 @@ static ISpVoice* g_pTtsVoice            = NULL;
 /* 自繪按鈕滑鼠移入 (Hover) 狀態追蹤 */
 static HWND    g_hHoveredBtn            = NULL;
 static WNDPROC g_origButtonProc         = NULL;
+
+/* 依據題庫路徑組出同資料夾下的其他檔名路徑 (例如 data/toeic_words.json -> data/stats.txt) */
+static void BuildSiblingFilePath(const char* ref_path, const char* filename, char* out_buf, size_t out_size) {
+    const char* last_fwd;
+    const char* last_bwd;
+    const char* last_sep;
+    size_t dir_len = 0;
+
+    if (!out_buf || out_size == 0) return;
+    out_buf[0] = '\0';
+    if (!filename) return;
+
+    if (ref_path && ref_path[0] != '\0') {
+        last_fwd = strrchr(ref_path, '/');
+        last_bwd = strrchr(ref_path, '\\');
+        last_sep = last_fwd;
+        if (last_bwd && (!last_sep || last_bwd > last_sep)) {
+            last_sep = last_bwd;
+        }
+        if (last_sep) {
+            dir_len = (size_t)(last_sep - ref_path + 1);
+        }
+    }
+    snprintf(out_buf, out_size, "%.*s%s", (int)dir_len, (ref_path ? ref_path : ""), filename);
+}
 
 /* 依目前螢幕 DPI 等比換算實體像素 (96 DPI 為基準) */
 static int S(int px) {
@@ -561,10 +590,12 @@ static void LayoutControls(HWND hwnd) {
         int inPad   = S(24);
         int tbY     = cardT + S(14);
         int tbH     = S(36);
-        int heartW  = S(164);
+        int heartW  = S(146);
         int heartH  = S(38);
-        int favBtnW = S(196);
-        int statW   = S(92);
+        int favBtnW = S(136);
+        int wrgBtnW = S(132);
+        int statW   = S(84);
+        int tbX     = cardL + inPad + S(112);
         int cInnerW = cardW - 2 * inPad;
         int progY   = tbY + tbH + S(10);
         int progH   = S(22);
@@ -581,10 +612,11 @@ static void LayoutControls(HWND hwnd) {
         g_quiz_title_x = cardL + inPad;
         g_quiz_title_y = tbY + S(6);
 
-        MoveWindow(g_hQuizOnlyFav, cardL + inPad + S(204), tbY, favBtnW, tbH, TRUE);
-        MoveWindow(g_hStatsWrong,  cardL + inPad + S(204) + favBtnW + S(10), tbY, statW, tbH, TRUE);
-        MoveWindow(g_hStatsReset,  cardL + inPad + S(204) + favBtnW + S(10) + statW + S(8), tbY, statW, tbH, TRUE);
-        MoveWindow(g_hQuizHeart,   cardR - inPad - heartW, tbY - S(1), heartW, heartH, TRUE);
+        MoveWindow(g_hQuizOnlyFav,   tbX, tbY, favBtnW, tbH, TRUE); tbX += favBtnW + S(6);
+        MoveWindow(g_hQuizOnlyWrong, tbX, tbY, wrgBtnW, tbH, TRUE); tbX += wrgBtnW + S(8);
+        MoveWindow(g_hStatsWrong,    tbX, tbY, statW,   tbH, TRUE); tbX += statW + S(6);
+        MoveWindow(g_hStatsReset,    tbX, tbY, statW,   tbH, TRUE);
+        MoveWindow(g_hQuizHeart,     cardR - inPad - heartW, tbY - S(1), heartW, heartH, TRUE);
 
         /* 回合進度列與進度條座標 */
         g_rcProgressRow.left   = cardL + inPad;
@@ -840,13 +872,25 @@ static void LoadNextChoiceQuestion(HWND hwnd) {
     ShowWindow(g_hRoundRestart, SW_HIDE);
     ShowWindow(g_hRoundToVocab, SW_HIDE);
 
-    g_choice_has_q = QuizChoice_Generate(
-        &g_vocab,
-        mode,
-        g_quiz_only_favorites,
-        g_choice_last_word_idx,
-        &g_choice_q
-    );
+    if (g_quiz_only_wrong) {
+        /* 串接組員 A 的 QuizChoice_GenerateFromPool：只從答錯過的單字池出題 */
+        g_choice_has_q = QuizChoice_GenerateFromPool(
+            &g_vocab,
+            mode,
+            g_stats.wrong_word_indices,
+            g_stats.wrong_word_count,
+            g_choice_last_word_idx,
+            &g_choice_q
+        );
+    } else {
+        g_choice_has_q = QuizChoice_Generate(
+            &g_vocab,
+            mode,
+            g_quiz_only_favorites,
+            g_choice_last_word_idx,
+            &g_choice_q
+        );
+    }
 
     if (g_choice_has_q) {
         g_choice_last_word_idx = g_choice_q.target_word_index;
@@ -886,12 +930,23 @@ static void LoadNextSpellQuestion(HWND hwnd) {
     ShowWindow(g_hRoundRestart, SW_HIDE);
     ShowWindow(g_hRoundToVocab, SW_HIDE);
 
-    g_spell_has_q = QuizSpell_Generate(
-        &g_vocab,
-        g_quiz_only_favorites,
-        g_spell_last_word_idx,
-        &g_spell_q
-    );
+    if (g_quiz_only_wrong) {
+        /* 串接組員 B 的 QuizSpell_GenerateFromPool：只從答錯過的單字池抽拼字題 */
+        g_spell_has_q = QuizSpell_GenerateFromPool(
+            &g_vocab,
+            g_stats.wrong_word_indices,
+            g_stats.wrong_word_count,
+            g_spell_last_word_idx,
+            &g_spell_q
+        );
+    } else {
+        g_spell_has_q = QuizSpell_Generate(
+            &g_vocab,
+            g_quiz_only_favorites,
+            g_spell_last_word_idx,
+            &g_spell_q
+        );
+    }
 
     if (g_spell_has_q) {
         g_spell_last_word_idx = g_spell_q.target_word_index;
@@ -935,6 +990,7 @@ static void SubmitSpellAnswer(HWND hwnd) {
     g_spell_last_correct = QuizSpell_CheckAnswer(&g_vocab, &g_spell_q, input_utf8);
     g_spell_answered     = 1;
     QuizStats_Record(&g_stats, g_spell_q.target_word_index, g_spell_last_correct);
+    QuizStats_Save(&g_stats, &g_vocab, g_stats_path);
     RecordRoundResult(g_spell_q.target_word_index, g_spell_last_correct);
 
     UpdateHeaderAndStatus();
@@ -1123,8 +1179,9 @@ static void ShowVocabControls(int show) {
 /* 隱藏所有測驗頁專屬控制項 */
 static void HideAllQuizControls(void) {
     int i;
-    ShowWindow(g_hQuizOnlyFav, SW_HIDE);
-    ShowWindow(g_hStatsReset,  SW_HIDE);
+    ShowWindow(g_hQuizOnlyFav,   SW_HIDE);
+    ShowWindow(g_hQuizOnlyWrong, SW_HIDE);
+    ShowWindow(g_hStatsReset,    SW_HIDE);
     ShowWindow(g_hStatsWrong,  SW_HIDE);
     ShowWindow(g_hQuizHeart,   SW_HIDE);
     ShowWindow(g_hQuizNext,    SW_HIDE);
@@ -1275,12 +1332,26 @@ static void DrawOwnerButton(const DRAWITEMSTRUCT* dis) {
             fill_clr   = CLR_HEART_BG;
             border_clr = CLR_HEART_RED;
             text_clr   = CLR_HEART_RED;
-            wcscpy(text, L"\x2611 只考 \x2665 不太會的單字");
+            wcscpy(text, L"\x2611 只考 \x2665 最愛");
         } else {
             fill_clr   = CLR_SUBCARD_BG;
             border_clr = CLR_CARD_BORDER;
             text_clr   = CLR_TEXT_MAIN;
-            wcscpy(text, L"\x2610 只考 \x2665 不太會的單字");
+            wcscpy(text, L"\x2610 只考 \x2665 最愛");
+        }
+    } else if (id == ID_QUIZ_ONLY_WRONG) {
+        parent_bg = g_brushCard;
+        use_font  = g_fontSmall;
+        if (g_quiz_only_wrong) {
+            fill_clr   = CLR_AMBER_BG;
+            border_clr = CLR_AMBER;
+            text_clr   = CLR_AMBER;
+            wcscpy(text, L"\x2611 只考錯過的");
+        } else {
+            fill_clr   = CLR_SUBCARD_BG;
+            border_clr = CLR_CARD_BORDER;
+            text_clr   = CLR_TEXT_MAIN;
+            wcscpy(text, L"\x2610 只考錯過的");
         }
     } else if (id == ID_QUIZ_NEXT || id == ID_ROUND_RESTART) {
         parent_bg  = g_brushCard;
@@ -1444,15 +1515,17 @@ static void SwitchPage(HWND hwnd, AppPage page, int only_fav_vocab) {
         RefreshWrongReviewList(hwnd, g_wrong_selected_word);
     } else if (page == PAGE_CHOICE_ENG_CHT || page == PAGE_CHOICE_CHT_ENG) {
         ResetRoundState();
-        ShowWindow(g_hQuizOnlyFav, SW_SHOW);
-        ShowWindow(g_hStatsReset,  SW_SHOW);
-        ShowWindow(g_hStatsWrong,  SW_SHOW);
+        ShowWindow(g_hQuizOnlyFav,   SW_SHOW);
+        ShowWindow(g_hQuizOnlyWrong, SW_SHOW);
+        ShowWindow(g_hStatsReset,    SW_SHOW);
+        ShowWindow(g_hStatsWrong,    SW_SHOW);
         LoadNextChoiceQuestion(hwnd);
     } else if (page == PAGE_SPELLING) {
         ResetRoundState();
-        ShowWindow(g_hQuizOnlyFav, SW_SHOW);
-        ShowWindow(g_hStatsReset,  SW_SHOW);
-        ShowWindow(g_hStatsWrong,  SW_SHOW);
+        ShowWindow(g_hQuizOnlyFav,   SW_SHOW);
+        ShowWindow(g_hQuizOnlyWrong, SW_SHOW);
+        ShowWindow(g_hStatsReset,    SW_SHOW);
+        ShowWindow(g_hStatsWrong,    SW_SHOW);
         LoadNextSpellQuestion(hwnd);
     }
 
@@ -1526,7 +1599,11 @@ static void CreateLayoutControls(HWND hwnd) {
     /* 功能 2、3、4、5：測驗頁共用工具列 */
     g_hQuizOnlyFav = CreateWindowW(L"BUTTON", L"",
         WS_CHILD | BS_OWNERDRAW,
-        0, 0, 180, 36, hwnd, (HMENU)(INT_PTR)ID_QUIZ_ONLY_FAV, hInst, NULL);
+        0, 0, 136, 36, hwnd, (HMENU)(INT_PTR)ID_QUIZ_ONLY_FAV, hInst, NULL);
+
+    g_hQuizOnlyWrong = CreateWindowW(L"BUTTON", L"",
+        WS_CHILD | BS_OWNERDRAW,
+        0, 0, 132, 36, hwnd, (HMENU)(INT_PTR)ID_QUIZ_ONLY_WRONG, hInst, NULL);
 
     g_hStatsWrong = CreateWindowW(L"BUTTON", L"本次錯題",
         WS_CHILD | BS_OWNERDRAW,
@@ -1615,6 +1692,7 @@ static void CreateLayoutControls(HWND hwnd) {
     AttachButtonHover(g_hVocabHeart);
     AttachButtonHover(g_hVocabSpeak);
     AttachButtonHover(g_hQuizOnlyFav);
+    AttachButtonHover(g_hQuizOnlyWrong);
     AttachButtonHover(g_hStatsWrong);
     AttachButtonHover(g_hStatsReset);
     AttachButtonHover(g_hQuizHeart);
@@ -1824,7 +1902,7 @@ static void PaintRoundSummaryPage(HDC hdc) {
     SetBkMode(hdc, TRANSPARENT);
     hOldFont = (HFONT)SelectObject(hdc, g_fontSub);
     SetTextColor(hdc, CLR_HEADER_BG);
-    TextOutW(hdc, g_quiz_title_x, g_quiz_title_y, L"【本回合成績結算】", 9);
+    TextOutW(hdc, g_quiz_title_x, g_quiz_title_y, L"【成績結算】", 6);
 
     /* 100% 滿格進度條 */
     PaintRoundProgressBar(hdc);
@@ -1925,8 +2003,8 @@ static void PaintRoundSummaryPage(HDC hdc) {
 /* 繪製功能 2 & 3：四選一測驗題目卡片與作答回饋區 */
 static void PaintChoiceQuizPage(HDC hdc) {
     const wchar_t* mode_title = (g_current_page == PAGE_CHOICE_CHT_ENG)
-        ? L"【功能 3】中文選英文"
-        : L"【功能 2】英文選中文";
+        ? L"【中選英】"
+        : L"【英選中】";
     HFONT hOldFont;
 
     if (g_round_finished) {
@@ -1946,11 +2024,12 @@ static void PaintChoiceQuizPage(HDC hdc) {
             g_rcMainCard.right - S(40),
             g_rcMainCard.bottom - S(40)
         };
+        const wchar_t* empty_msg = g_quiz_only_wrong
+            ? L"目前還沒有答錯過的單字，無法從錯題池抽題！\n\n請先取消勾選「只考錯過的」，做完測驗累積錯題後即可專門複習。"
+            : L"目前「不太會的單字」清單為空，無法從最愛抽題！\n\n請先取消勾選「只考最愛」，或在單字庫點擊 ♡ 加入單字。";
         SetTextColor(hdc, CLR_TEXT_MUTED);
         SelectObject(hdc, g_fontSub);
-        DrawTextW(hdc,
-            L"目前「不太會的單字」清單為空，無法從最愛抽題！\n\n請先取消勾選「只考不太會的單字」，或在單字庫點擊 ♡ 加入單字。",
-            -1, &rcEmpty, DT_CENTER | DT_WORDBREAK);
+        DrawTextW(hdc, empty_msg, -1, &rcEmpty, DT_CENTER | DT_WORDBREAK);
         SelectObject(hdc, hOldFont);
         return;
     }
@@ -2028,7 +2107,7 @@ static void PaintSpellingQuizPage(HDC hdc) {
     hOldFont = (HFONT)SelectObject(hdc, g_fontSub);
     SetBkMode(hdc, TRANSPARENT);
     SetTextColor(hdc, CLR_HEADER_BG);
-    TextOutW(hdc, g_quiz_title_x, g_quiz_title_y, L"【功能 4】看中文拼英文", 12);
+    TextOutW(hdc, g_quiz_title_x, g_quiz_title_y, L"【中拼英】", 5);
 
     if (!g_spell_has_q) {
         RECT rcEmpty = {
@@ -2037,11 +2116,12 @@ static void PaintSpellingQuizPage(HDC hdc) {
             g_rcMainCard.right - S(40),
             g_rcMainCard.bottom - S(40)
         };
+        const wchar_t* empty_msg = g_quiz_only_wrong
+            ? L"目前還沒有答錯過的單字，無法從錯題池抽題！\n\n請先取消勾選「只考錯過的」，做完測驗累積錯題後即可專門複習。"
+            : L"目前「不太會的單字」清單為空，無法從最愛抽題！\n\n請先取消勾選「只考最愛」，或在單字庫點擊 ♡ 加入單字。";
         SetTextColor(hdc, CLR_TEXT_MUTED);
         SelectObject(hdc, g_fontSub);
-        DrawTextW(hdc,
-            L"目前「不太會的單字」清單為空，無法從最愛抽題！\n\n請先取消勾選「只考不太會的單字」，或在單字庫點擊 ♡ 加入單字。",
-            -1, &rcEmpty, DT_CENTER | DT_WORDBREAK);
+        DrawTextW(hdc, empty_msg, -1, &rcEmpty, DT_CENTER | DT_WORDBREAK);
         SelectObject(hdc, hOldFont);
         return;
     }
@@ -2267,6 +2347,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 g_choice_answered     = 1;
                 g_choice_last_correct = QuizChoice_CheckAnswer(&g_choice_q, opt);
                 QuizStats_Record(&g_stats, g_choice_q.target_word_index, g_choice_last_correct);
+                QuizStats_Save(&g_stats, &g_vocab, g_stats_path);
                 RecordRoundResult(g_choice_q.target_word_index, g_choice_last_correct);
 
                 for (i = 0; i < CHOICE_COUNT; ++i) {
@@ -2335,7 +2416,26 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
 
         case ID_QUIZ_ONLY_FAV:
             g_quiz_only_favorites = !g_quiz_only_favorites;
-            InvalidateRect(g_hQuizOnlyFav, NULL, TRUE);
+            if (g_quiz_only_favorites) {
+                g_quiz_only_wrong = 0; /* 與「只考錯過的」互斥，避免範圍混淆 */
+            }
+            InvalidateRect(g_hQuizOnlyFav,   NULL, TRUE);
+            InvalidateRect(g_hQuizOnlyWrong, NULL, TRUE);
+            ResetRoundState();
+            if (g_current_page == PAGE_CHOICE_ENG_CHT || g_current_page == PAGE_CHOICE_CHT_ENG) {
+                LoadNextChoiceQuestion(hwnd);
+            } else if (g_current_page == PAGE_SPELLING) {
+                LoadNextSpellQuestion(hwnd);
+            }
+            return 0;
+
+        case ID_QUIZ_ONLY_WRONG:
+            g_quiz_only_wrong = !g_quiz_only_wrong;
+            if (g_quiz_only_wrong) {
+                g_quiz_only_favorites = 0; /* 與「只考最愛」互斥 */
+            }
+            InvalidateRect(g_hQuizOnlyFav,   NULL, TRUE);
+            InvalidateRect(g_hQuizOnlyWrong, NULL, TRUE);
             ResetRoundState();
             if (g_current_page == PAGE_CHOICE_ENG_CHT || g_current_page == PAGE_CHOICE_CHT_ENG) {
                 LoadNextChoiceQuestion(hwnd);
@@ -2346,8 +2446,17 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
 
         case ID_STATS_RESET:
             QuizStats_Reset(&g_stats);
+            QuizStats_Save(&g_stats, &g_vocab, g_stats_path);
             InvalidateRect(g_hStatsWrong, NULL, TRUE);
             UpdateHeaderAndStatus();
+            if (g_quiz_only_wrong) {
+                ResetRoundState();
+                if (g_current_page == PAGE_CHOICE_ENG_CHT || g_current_page == PAGE_CHOICE_CHT_ENG) {
+                    LoadNextChoiceQuestion(hwnd);
+                } else if (g_current_page == PAGE_SPELLING) {
+                    LoadNextSpellQuestion(hwnd);
+                }
+            }
             return 0;
 
         case ID_STATS_WRONG:
@@ -2574,8 +2683,10 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR lpCmdLin
         CoUninitialize();
         return 1;
     }
+    BuildSiblingFilePath(g_vocab.file_path, "stats.txt", g_stats_path, sizeof(g_stats_path));
     QuizChoice_Init();
-    QuizStats_Reset(&g_stats);
+    /* 啟動時從同資料夾的 stats.txt 讀回最高連對與歷史錯題 (不存在時會自動重置為 0) */
+    QuizStats_Load(&g_stats, &g_vocab, g_stats_path);
 
     ZeroMemory(&wc, sizeof(wc));
     wc.style         = CS_HREDRAW | CS_VREDRAW;
