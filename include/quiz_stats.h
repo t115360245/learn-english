@@ -32,4 +32,10 @@ double QuizStats_GetAccuracy(const QuizStats* stats);
 /* 格式化統計狀態列文字，例如 "作答: 5 題 | 答對: 4 | 正確率: 80.0% | 連對: 2" */
 void QuizStats_FormatSummary(const QuizStats* stats, char* out_buf, int buf_size);
 
+/* 將最高連對與錯題 (存單字 id) 寫入文字檔；先寫暫存檔再取代原檔，成功回傳 1，失敗回傳 0 */
+int QuizStats_Save(const QuizStats* stats, const VocabList* list, const char* path);
+
+/* 清空 stats 後從文字檔讀回最高連對與錯題 (將 id 轉回 index)；檔案不存在或損壞時回傳 0 */
+int QuizStats_Load(QuizStats* stats, const VocabList* list, const char* path);
+
 #endif /* QUIZ_STATS_H */

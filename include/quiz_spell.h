@@ -29,6 +29,19 @@ int QuizSpell_Generate(
     SpellQuestion*   out_question
 );
 
+/*
+ * 只從指定的 pool 索引陣列中產生一題看中文拼英文題目
+ * - avoid_word_index: 避免與上一題重複 (-1 代表不限制)
+ * - pool 為空或無合法索引回傳 0，成功回傳 1
+ */
+int QuizSpell_GenerateFromPool(
+    const VocabList* list,
+    const int*       pool,
+    int              pool_count,
+    int              avoid_word_index,
+    SpellQuestion*   out_question
+);
+
 /* 提升一級提示並更新 inout_question->hint_masked */
 void QuizSpell_NextHint(
     const VocabList* list,
