@@ -81,19 +81,21 @@ static void BuildMaskedHint(const char* word, int hint_level, char* out_buf, int
     }
 }
 
-int QuizSpell_Generate(
+/*
+ * 共用輔助函式：從候選索引陣列 candidates 中隨機挑選一題並填入 out_question
+ * （若候選數 > 1 且有指定 avoid_word_index，盡量避免連續重複）
+ */
+static int GenerateFromCandidates(
     const VocabList* list,
-    int              only_favorites,
+    const int*       candidates,
+    int              candidate_count,
     int              avoid_word_index,
     SpellQuestion*   out_question
 ) {
-    int candidates[MAX_WORDS];
-    int candidate_count = 0;
     int selected_index = -1;
     int i;
 
-    /* 參數合法性檢查 */
-    if (!list || !out_question || list->count <= 0) {
+    if (!list || !candidates || !out_question || candidate_count <= 0 || list->count <= 0) {
         return 0;
     }
 
@@ -103,24 +105,11 @@ int QuizSpell_Generate(
         s_rng_initialized = 1;
     }
 
-    /* 依據愛心篩選條件建立候選單字索引陣列 */
-    for (i = 0; i < list->count && candidate_count < MAX_WORDS; i++) {
-        if (only_favorites && list->words[i].is_favorite == 0) {
-            continue;
-        }
-        candidates[candidate_count++] = i;
-    }
-
-    /* 若篩選後無可用單字，回傳 0 通知呼叫端 */
-    if (candidate_count <= 0) {
-        return 0;
-    }
-
     /* 若候選池大於 1 題且有指定需避開的上一題，避免連續抽到同一個單字 */
     if (candidate_count > 1 && avoid_word_index >= 0) {
         int filtered[MAX_WORDS];
         int filtered_count = 0;
-        for (i = 0; i < candidate_count; i++) {
+        for (i = 0; i < candidate_count && filtered_count < MAX_WORDS; i++) {
             if (candidates[i] != avoid_word_index) {
                 filtered[filtered_count++] = candidates[i];
             }
@@ -152,6 +141,72 @@ int QuizSpell_Generate(
     );
 
     return 1;
+}
+
+int QuizSpell_Generate(
+    const VocabList* list,
+    int              only_favorites,
+    int              avoid_word_index,
+    SpellQuestion*   out_question
+) {
+    int candidates[MAX_WORDS];
+    int candidate_count = 0;
+    int i;
+
+    /* 參數合法性檢查 */
+    if (!list || !out_question || list->count <= 0) {
+        return 0;
+    }
+
+    /* 依據愛心篩選條件建立候選單字索引陣列 */
+    for (i = 0; i < list->count && candidate_count < MAX_WORDS; i++) {
+        if (only_favorites && list->words[i].is_favorite == 0) {
+            continue;
+        }
+        candidates[candidate_count++] = i;
+    }
+
+    /* 若篩選後無可用單字，回傳 0 通知呼叫端 */
+    if (candidate_count <= 0) {
+        return 0;
+    }
+
+    return GenerateFromCandidates(list, candidates, candidate_count, avoid_word_index, out_question);
+}
+
+/*
+ * 只從指定的 pool 索引陣列中隨機產生一題拼字題，並盡量避開 avoid_word_index。
+ * 若 pool 為空或裡面沒有任何合法的單字庫索引，回傳 0。
+ */
+int QuizSpell_GenerateFromPool(
+    const VocabList* list,
+    const int*       pool,
+    int              pool_count,
+    int              avoid_word_index,
+    SpellQuestion*   out_question
+) {
+    int candidates[MAX_WORDS];
+    int candidate_count = 0;
+    int i;
+
+    /* 參數合法性檢查 */
+    if (!list || !pool || !out_question || pool_count <= 0 || list->count <= 0) {
+        return 0;
+    }
+
+    /* 只保留在合法範圍 [0, list->count - 1] 內的單字索引 */
+    for (i = 0; i < pool_count && candidate_count < MAX_WORDS; i++) {
+        int idx = pool[i];
+        if (idx >= 0 && idx < list->count) {
+            candidates[candidate_count++] = idx;
+        }
+    }
+
+    if (candidate_count <= 0) {
+        return 0;
+    }
+
+    return GenerateFromCandidates(list, candidates, candidate_count, avoid_word_index, out_question);
 }
 
 /*
