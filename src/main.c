@@ -183,6 +183,10 @@ static HWND g_hSpellSubmit              = NULL;
 static HWND g_hSpellSpeak               = NULL;
 static ISpVoice* g_pTtsVoice            = NULL;
 
+/* 自繪按鈕滑鼠移入 (Hover) 狀態追蹤 */
+static HWND    g_hHoveredBtn            = NULL;
+static WNDPROC g_origButtonProc         = NULL;
+
 /* 依目前螢幕 DPI 等比換算實體像素 (96 DPI 為基準) */
 static int S(int px) {
     return MulDiv(px, (int)g_dpi, 96);
@@ -965,13 +969,70 @@ static int IsNavButtonActive(UINT ctrl_id) {
     }
 }
 
+/* 將 RGB 顏色等量調暗，用於滑鼠移入 (Hover) 有色按鈕時的回饋效果 */
+static COLORREF DarkenColor(COLORREF clr, int delta) {
+    int r = (int)GetRValue(clr) - delta;
+    int g = (int)GetGValue(clr) - delta;
+    int b = (int)GetBValue(clr) - delta;
+    if (r < 0) r = 0;
+    if (g < 0) g = 0;
+    if (b < 0) b = 0;
+    return RGB(r, g, b);
+}
+
+/*
+ * 自繪按鈕子類化程序：追蹤滑鼠移入 (WM_MOUSEMOVE) 與移出 (WM_MOUSELEAVE)
+ * 滑鼠移到按鈕上時更新 g_hHoveredBtn 並重繪；離開時還原原色，同時顯示手指游標
+ */
+static LRESULT CALLBACK HoverButtonSubclassProc(HWND hBtn, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (msg == WM_MOUSEMOVE) {
+        if (g_hHoveredBtn != hBtn) {
+            HWND hPrev = g_hHoveredBtn;
+            TRACKMOUSEEVENT tme;
+            g_hHoveredBtn = hBtn;
+            if (hPrev) {
+                InvalidateRect(hPrev, NULL, FALSE);
+            }
+            InvalidateRect(hBtn, NULL, FALSE);
+
+            /* 註冊 TME_LEAVE，讓滑鼠離開按鈕範圍時 Windows 主動送出 WM_MOUSELEAVE */
+            ZeroMemory(&tme, sizeof(tme));
+            tme.cbSize    = sizeof(tme);
+            tme.dwFlags   = TME_LEAVE;
+            tme.hwndTrack = hBtn;
+            TrackMouseEvent(&tme);
+        }
+    } else if (msg == WM_MOUSELEAVE) {
+        if (g_hHoveredBtn == hBtn) {
+            g_hHoveredBtn = NULL;
+            InvalidateRect(hBtn, NULL, FALSE);
+        }
+    } else if (msg == WM_SETCURSOR && IsWindowEnabled(hBtn)) {
+        SetCursor(LoadCursor(NULL, IDC_HAND));
+        return TRUE;
+    }
+    return CallWindowProcW(g_origButtonProc, hBtn, msg, wParam, lParam);
+}
+
+/* 幫自繪按鈕掛載滑鼠移入變色事件 */
+static void AttachButtonHover(HWND hBtn) {
+    WNDPROC prev;
+    if (!hBtn) return;
+    prev = (WNDPROC)SetWindowLongPtrW(hBtn, GWLP_WNDPROC, (LONG_PTR)HoverButtonSubclassProc);
+    if (!g_origButtonProc) {
+        g_origButtonProc = prev;
+    }
+}
+
 /* 使用 Win32 GDI 自繪圓角現代化按鈕、選項卡與右上角愛心按鈕 (WM_DRAWITEM) */
 static void DrawOwnerButton(const DRAWITEMSTRUCT* dis) {
     HDC hdc = dis->hDC;
     RECT rc = dis->rcItem;
     UINT id = dis->CtlID;
-    int is_pressed = (dis->itemState & ODS_SELECTED) != 0;
-    int is_active  = IsNavButtonActive(id);
+    int is_pressed  = (dis->itemState & ODS_SELECTED) != 0;
+    int is_disabled = (dis->itemState & ODS_DISABLED) != 0;
+    int is_hovered  = (!is_disabled && dis->hwndItem == g_hHoveredBtn);
+    int is_active   = IsNavButtonActive(id);
     COLORREF fill_clr    = CLR_CARD_BG;
     COLORREF border_clr  = CLR_CARD_BORDER;
     COLORREF text_clr    = CLR_TEXT_MAIN;
@@ -1059,7 +1120,6 @@ static void DrawOwnerButton(const DRAWITEMSTRUCT* dis) {
         use_font   = g_fontNormal;
         GetWindowTextW(dis->hwndItem, text, 280);
     } else if (id == ID_SPELL_SPEAK || id == ID_VOCAB_SPEAK || id == ID_CHOICE_SPEAK) {
-        int is_disabled = (dis->itemState & ODS_DISABLED) != 0;
         parent_bg  = CreateSolidBrush(CLR_SUBCARD_BG);
         own_bg     = 1;
         use_font   = g_fontSmall;
@@ -1127,6 +1187,20 @@ static void DrawOwnerButton(const DRAWITEMSTRUCT* dis) {
         }
     }
 
+    /* 滑鼠移入 (Hover) 變色效果：已批改鎖定的選擇題選項不變色 */
+    if (is_hovered && !(id >= ID_CHOICE_OPT_0 && id <= ID_CHOICE_OPT_3 && g_choice_answered)) {
+        if (id == ID_VOCAB_HEART || id == ID_QUIZ_HEART) {
+            fill_clr   = (fill_clr == CLR_HEART_BG) ? RGB(255, 224, 230) : CLR_HEART_BG;
+            border_clr = CLR_HEART_RED;
+            text_clr   = CLR_HEART_RED;
+        } else if (fill_clr == CLR_CARD_BG || fill_clr == CLR_SUBCARD_BG) {
+            fill_clr   = RGB(238, 244, 255);
+            border_clr = CLR_PRIMARY;
+        } else {
+            fill_clr   = DarkenColor(fill_clr, 18);
+        }
+    }
+
     if (is_pressed) {
         OffsetRect(&rc, 1, 1);
     }
@@ -1164,6 +1238,7 @@ static void DrawOwnerButton(const DRAWITEMSTRUCT* dis) {
 
 /* 切換應用程式頁面 */
 static void SwitchPage(HWND hwnd, AppPage page, int only_fav_vocab) {
+    g_hHoveredBtn = NULL;
     g_current_page = page;
     g_vocab_only_favorites = only_fav_vocab;
 
@@ -1303,6 +1378,29 @@ static void CreateLayoutControls(HWND hwnd) {
     g_hStatus = CreateWindowW(L"STATIC", L"",
         WS_CHILD | WS_VISIBLE | SS_LEFT | SS_CENTERIMAGE,
         0, 0, 800, 30, hwnd, (HMENU)(INT_PTR)ID_STATUS_BAR, hInst, NULL);
+
+    /* 幫所有自繪按鈕掛載滑鼠移入變色 (Hover) 監聽 */
+    AttachButtonHover(g_hNavVocab);
+    AttachButtonHover(g_hNavEngCht);
+    AttachButtonHover(g_hNavChtEng);
+    AttachButtonHover(g_hNavSpell);
+    AttachButtonHover(g_hNavFav);
+    AttachButtonHover(g_hVocabClear);
+    AttachButtonHover(g_hVocabSort);
+    AttachButtonHover(g_hVocabHeart);
+    AttachButtonHover(g_hVocabSpeak);
+    AttachButtonHover(g_hQuizOnlyFav);
+    AttachButtonHover(g_hStatsWrong);
+    AttachButtonHover(g_hStatsReset);
+    AttachButtonHover(g_hQuizHeart);
+    AttachButtonHover(g_hChoiceSpeak);
+    for (i = 0; i < CHOICE_COUNT; ++i) {
+        AttachButtonHover(g_hChoiceOpts[i]);
+    }
+    AttachButtonHover(g_hSpellHint);
+    AttachButtonHover(g_hSpellSubmit);
+    AttachButtonHover(g_hSpellSpeak);
+    AttachButtonHover(g_hQuizNext);
 
     ApplyFontsToControls();
     LayoutControls(hwnd);
