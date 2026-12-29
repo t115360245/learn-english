@@ -20,3 +20,7 @@ ipch/
 *.opendb
 *.sdf
 *.cachefile
+
+# 使用者個人愛心收藏紀錄與寫檔暫存檔
+favorites.txt
+favorites.txt.tmp

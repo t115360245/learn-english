@@ -21,7 +21,7 @@
  *   - 雙緩衝 GDI 繪製 (CreateCompatibleDC/Bitmap) 防縮放閃爍
  *   - 響應式 WM_SIZE 動態排版、支援視窗最大化與 F11 真無邊框全螢幕切換
  *   - BS_OWNERDRAW 自繪圓角按鈕、四選一綠紅回饋與右上角愛心 Icon 按鈕
- * 課外延伸技術二：串接 cJSON (透過 favorite.h 即時將右上角愛心收藏狀態寫回 JSON 檔)
+ * 課外延伸技術二：串接 cJSON 讀取 JSON 題庫，並透過 favorite.h 將右上角愛心收藏獨立存於 favorites.txt
  * 課堂技術應用：switch-case 頁面與事件狀態機、全域結構管理、指標與陣列
  */
 
@@ -716,7 +716,12 @@ static void SubmitSpellAnswer(HWND hwnd) {
     wchar_t input_w[MAX_ENG_LEN];
     char input_utf8[MAX_ENG_LEN * 2];
 
-    if (!g_spell_has_q || g_spell_answered) return;
+    if (!g_spell_has_q || g_spell_answered) {
+        if (g_hSpellInput) {
+            SetFocus(g_hSpellInput);
+        }
+        return;
+    }
 
     GetWindowTextW(g_hSpellInput, input_w, MAX_ENG_LEN);
     WideToUtf8(input_w, input_utf8, sizeof(input_utf8));
@@ -727,6 +732,11 @@ static void SubmitSpellAnswer(HWND hwnd) {
 
     UpdateHeaderAndStatus();
     InvalidateRect(hwnd, NULL, FALSE);
+
+    /* 批改後將鍵盤焦點設回輸入框，確保滑鼠點完「送出答案」後按 Enter 可直接跳下一題 */
+    if (g_hSpellInput) {
+        SetFocus(g_hSpellInput);
+    }
 }
 
 /* 彈出視窗顯示本次測驗錯題清單 */
@@ -1798,7 +1808,20 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR lpCmdLin
     /* 初始化 COM，供 Windows SAPI 英文語音朗讀使用 */
     CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
 
-    Favorite_LoadFromJson(&g_vocab, "data/toeic_words.json");
+    if (Favorite_LoadFromJson(&g_vocab, "data/toeic_words.json") <= 0) {
+        MessageBoxW(
+            NULL,
+            L"無法載入多益單字題庫（data/toeic_words.json）！\n\n"
+            L"可能原因：\n"
+            L"1. 找不到 data/toeic_words.json 題庫檔案\n"
+            L"2. 題庫檔案為空或 JSON 格式損壞\n\n"
+            L"請確認題庫檔案存在且格式正確後再重新啟動程式。",
+            L"題庫載入失敗",
+            MB_OK | MB_ICONERROR
+        );
+        CoUninitialize();
+        return 1;
+    }
     QuizChoice_Init();
     QuizStats_Reset(&g_stats);
 
