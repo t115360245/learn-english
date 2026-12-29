@@ -1484,7 +1484,7 @@ static void PaintChoiceQuizPage(HDC hdc) {
         rcTip.bottom = g_rcExample.bottom;
         SetTextColor(hdc, CLR_TEXT_MUTED);
         SelectObject(hdc, g_fontSmall);
-        DrawTextW(hdc, L"請點選上方 A ~ D 正確答案；遇到不熟的單字，隨時可點擊右上角「\x2661 加入不太會」收藏！",
+        DrawTextW(hdc, L"請點選或按鍵盤 1~4 / A~D 作答，作答後按 Enter 進入下一題；不熟的單字可點右上角「\x2661 加入不太會」！",
             -1, &rcTip, DT_LEFT | DT_WORDBREAK);
     }
 
@@ -1881,6 +1881,66 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
     return DefWindowProcW(hwnd, msg, wParam, lParam);
 }
 
+/*
+ * 選擇題鍵盤快捷作答處理 (功能 2 英選中 & 功能 3 中選英)
+ * - 未作答時：按 1~4 (含九宮格數字鍵) 或 A~D 直接選擇對應選項
+ * - 已作答時：按 Enter 進入下一題
+ * - 防呆：只在選擇題頁生效，且焦點在搜尋框或拼字輸入框時絕不攔截打字
+ * 回傳 1 代表此按鍵已由快捷鍵處理，回傳 0 代表交由原本視窗訊息繼續處理
+ */
+static int HandleChoiceKeyboardShortcut(HWND hwnd, WPARAM key, LPARAM lParam) {
+    HWND hFocus;
+    int opt = -1;
+
+    /* 僅在「英文選中文」與「中文選英文」且目前有題目時啟用 */
+    if (g_current_page != PAGE_CHOICE_ENG_CHT && g_current_page != PAGE_CHOICE_CHT_ENG) {
+        return 0;
+    }
+    if (!g_choice_has_q) {
+        return 0;
+    }
+
+    /* 焦點在任何文字輸入框 (搜尋框 / 拼字輸入框) 時不攔截，避免干擾打字 */
+    hFocus = GetFocus();
+    if (hFocus == g_hVocabSearch || hFocus == g_hSpellInput) {
+        return 0;
+    }
+
+    /* 忽略 Ctrl / Alt 組合鍵與長按自動連發 (bit 30) */
+    if ((GetKeyState(VK_CONTROL) & 0x8000) || (GetKeyState(VK_MENU) & 0x8000)) {
+        return 0;
+    }
+    if ((lParam & 0x40000000) != 0) {
+        return 0;
+    }
+
+    /* 作答完畢後：按 Enter 跳下一題 */
+    if (key == VK_RETURN) {
+        if (g_choice_answered) {
+            SendMessageW(hwnd, WM_COMMAND, MAKEWPARAM(ID_QUIZ_NEXT, BN_CLICKED), 0);
+            return 1;
+        }
+        return 0;
+    }
+
+    /* 尚未作答時：按 1~4 或 A~D 選取對應答案 (0 ~ 3) */
+    if (!g_choice_answered) {
+        switch (key) {
+        case '1': case VK_NUMPAD1: case 'A': opt = 0; break;
+        case '2': case VK_NUMPAD2: case 'B': opt = 1; break;
+        case '3': case VK_NUMPAD3: case 'C': opt = 2; break;
+        case '4': case VK_NUMPAD4: case 'D': opt = 3; break;
+        default: break;
+        }
+        if (opt >= 0) {
+            SendMessageW(hwnd, WM_COMMAND, MAKEWPARAM(ID_CHOICE_OPT_0 + opt, BN_CLICKED), 0);
+            return 1;
+        }
+    }
+
+    return 0;
+}
+
 int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR lpCmdLine, int nCmdShow) {
     const wchar_t CLASS_NAME[] = L"ToeicAppWindowClass";
     WNDCLASSW wc;
@@ -1957,6 +2017,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR lpCmdLin
             }
             if (msg.wParam == VK_ESCAPE && g_is_fullscreen) {
                 ToggleFullscreen(hwnd);
+                continue;
+            }
+            if (HandleChoiceKeyboardShortcut(hwnd, msg.wParam, msg.lParam)) {
                 continue;
             }
         }
