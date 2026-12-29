@@ -17,11 +17,47 @@
 /* 靜態旗標：確保亂數種子只會初始化一次 */
 static int g_seeded = 0;
 
-/* 檢查整數陣列前 count 筆中是否已存在指定索引 value (避免重複選項) */
-static int contains_index(const int arr[], int count, int value) {
+/* 將 ASCII 大寫字母轉為小寫，避免 UTF-8 負值位元組傳入 tolower 觸發除錯斷言 */
+static unsigned char ascii_tolower(unsigned char c) {
+    if (c >= 'A' && c <= 'Z') {
+        return (unsigned char)(c + ('a' - 'A'));
+    }
+    return c;
+}
+
+/* 不分大小寫比較兩個英文單字是否相同 */
+static int equals_case_insensitive(const char* a, const char* b) {
+    while (*a != '\0' && *b != '\0') {
+        if (ascii_tolower((unsigned char)*a) != ascii_tolower((unsigned char)*b)) {
+            return 0;
+        }
+        a++;
+        b++;
+    }
+    return (*a == '\0' && *b == '\0') ? 1 : 0;
+}
+
+/*
+ * 檢查候選單字是否與已選取的前 count 個選項重複
+ * 同時檢查索引、中文解釋與英文單字（不分大小寫）是否重複
+ */
+static int conflicts_with_selected(
+    const VocabList* list,
+    const int        arr[],
+    int              count,
+    int              cand_idx
+) {
+    const VocabWord* cand = &list->words[cand_idx];
     int i;
     for (i = 0; i < count; ++i) {
-        if (arr[i] == value) {
+        const VocabWord* chosen = &list->words[arr[i]];
+        if (arr[i] == cand_idx) {
+            return 1;
+        }
+        if (strcmp(chosen->chinese, cand->chinese) == 0) {
+            return 1;
+        }
+        if (equals_case_insensitive(chosen->english, cand->english)) {
             return 1;
         }
     }
@@ -114,13 +150,21 @@ int QuizChoice_Generate(
     }
     out_question->target_word_index = target_idx;
 
-    /* 步驟 3：先放入正解索引，再從全題庫 (0 ~ count-1) 隨機補齊 3 個互不重複干擾選項 */
+    /* 步驟 3：先放入正解索引，再從不重複候選池補齊 3 個干擾選項 (保證中文與英文皆彼此不同) */
     out_question->option_word_indices[filled++] = target_idx;
     while (filled < CHOICE_COUNT) {
-        int cand = rand() % list->count;
-        if (!contains_index(out_question->option_word_indices, filled, cand)) {
-            out_question->option_word_indices[filled++] = cand;
+        int distractors[MAX_WORDS];
+        int distractor_count = 0;
+        for (i = 0; i < list->count && distractor_count < MAX_WORDS; ++i) {
+            if (!conflicts_with_selected(list, out_question->option_word_indices, filled, i)) {
+                distractors[distractor_count++] = i;
+            }
         }
+        /* 若題庫中已無足夠的不重複選項，直接回傳 0 避免無窮迴圈 */
+        if (distractor_count == 0) {
+            return 0;
+        }
+        out_question->option_word_indices[filled++] = distractors[rand() % distractor_count];
     }
 
     /* 步驟 4：使用 Fisher-Yates 洗牌演算法打亂 4 個選項順序 */
