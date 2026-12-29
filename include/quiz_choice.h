@@ -22,7 +22,7 @@ void QuizChoice_Init(void);
 
 /*
  * 產生一題四選一選擇題
- * - only_favorites: 1 代表題目只從「不太會的單字(愛心)」抽出 (干擾選項可從全題庫補齊)；0 代表從全題庫抽題
+ * - only_favorites: 1 代表題目只從「不太會的單字(愛心)」抽出 (干擾選項優先同詞性、不足由全題庫補齊)；0 代表從全題庫抽題
  * - avoid_word_index: 上一題單字 index，盡量避免連續重複 (-1 代表不限制)
  * - 成功產生回傳 1，若總題庫不足 4 字或無可用的愛心單字則回傳 0
  */
@@ -30,6 +30,21 @@ int QuizChoice_Generate(
     const VocabList* list,
     QuizMode         mode,
     int              only_favorites,
+    int              avoid_word_index,
+    ChoiceQuestion*  out_question
+);
+
+/*
+ * 從指定的單字索引池 (pool) 抽出正解，產生一題四選一選擇題 (例如「只考錯過的單字」)
+ * - pool / pool_count: 正解候選單字於 VocabList 中的索引陣列與數量；若為空或無有效索引則回傳 0
+ * - 干擾選項仍從全題庫挑選 (優先同詞性，不足時由全題庫補齊)，且各選項中英文皆不重複
+ * - avoid_word_index: 上一題單字 index，盡量避免連續重複 (-1 代表不限制)
+ */
+int QuizChoice_GenerateFromPool(
+    const VocabList* list,
+    QuizMode         mode,
+    const int*       pool,
+    int              pool_count,
     int              avoid_word_index,
     ChoiceQuestion*  out_question
 );
