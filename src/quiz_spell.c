@@ -199,9 +199,76 @@ static int IsTrimWhitespace(char c) {
     return (c == ' ' || c == '\t' || c == '\r' || c == '\n');
 }
 
+/* 比較去空白後的輸入字串與英文單字是否完全相符（不分大小寫） */
+static int EqualsTrimmedCaseInsensitive(const char* input_start, size_t input_len, const char* word) {
+    size_t i;
+
+    if (!input_start || !word || strlen(word) != input_len) {
+        return 0;
+    }
+    for (i = 0; i < input_len; i++) {
+        if (tolower((unsigned char)input_start[i]) != tolower((unsigned char)word[i])) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
 /*
- * 驗證使用者拼字答案（字元指標前後去空白 + tolower 不分大小寫精確比對）
- * 相符回傳 1，不符或輸入無效回傳 0。
+ * 取得 pos 欄位中「|」前面的基礎詞性範圍（例如 "n. | B1" -> "n."），
+ * 自動略過前後空白字元。
+ */
+static void GetBasePosSlice(const char* pos, const char** out_start, size_t* out_len) {
+    const char* start = pos;
+    const char* end = NULL;
+
+    *out_start = pos;
+    *out_len = 0;
+    if (!pos) {
+        return;
+    }
+
+    while (*start != '\0' && IsTrimWhitespace(*start)) {
+        start++;
+    }
+
+    end = start;
+    while (*end != '\0' && *end != '|') {
+        end++;
+    }
+    while (end > start && IsTrimWhitespace(*(end - 1))) {
+        end--;
+    }
+
+    *out_start = start;
+    *out_len = (size_t)(end - start);
+}
+
+/* 比較兩個單字的基礎詞性（「|」前面的部分）是否相同 */
+static int IsSameBasePos(const char* pos_a, const char* pos_b) {
+    const char* start_a = NULL;
+    const char* start_b = NULL;
+    size_t len_a = 0;
+    size_t len_b = 0;
+    size_t i;
+
+    GetBasePosSlice(pos_a, &start_a, &len_a);
+    GetBasePosSlice(pos_b, &start_b, &len_b);
+
+    if (len_a != len_b) {
+        return 0;
+    }
+    for (i = 0; i < len_a; i++) {
+        if (tolower((unsigned char)start_a[i]) != tolower((unsigned char)start_b[i])) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/*
+ * 驗證使用者拼字答案（字元指標前後去空白 + tolower 不分大小寫比對）
+ * 若輸入單字等於題目正解，或存在於題庫中且中文與基礎詞性（「|」前）皆相同，即回傳 1。
  */
 int QuizSpell_CheckAnswer(
     const VocabList*     list,
@@ -210,10 +277,9 @@ int QuizSpell_CheckAnswer(
 ) {
     const char* start = NULL;
     const char* end = NULL;
-    const char* target = NULL;
+    const VocabWord* target = NULL;
     size_t trimmed_len = 0;
-    size_t target_len = 0;
-    size_t i;
+    int i;
 
     /* 參數與索引範圍合法性檢查 */
     if (!list || !question || !user_input) {
@@ -241,20 +307,22 @@ int QuizSpell_CheckAnswer(
     }
 
     trimmed_len = (size_t)(end - start);
-    target = list->words[question->target_word_index].english;
-    target_len = strlen(target);
+    target = &list->words[question->target_word_index];
 
-    /* 長度不同直接判定不符（避免前綴誤判） */
-    if (trimmed_len != target_len) {
-        return 0;
+    /* 先比對原題目正解（最常見情況，可立即回傳） */
+    if (EqualsTrimmedCaseInsensitive(start, trimmed_len, target->english)) {
+        return 1;
     }
 
-    /* 逐字元轉小寫進行不分大小寫精確比對 */
-    for (i = 0; i < trimmed_len; i++) {
-        if (tolower((unsigned char)start[i]) != tolower((unsigned char)target[i])) {
-            return 0;
+    /* 若不同於抽中單字，掃描題庫檢查是否為中文與基礎詞性皆相同的同義字 */
+    for (i = 0; i < list->count; i++) {
+        const VocabWord* word = &list->words[i];
+        if (EqualsTrimmedCaseInsensitive(start, trimmed_len, word->english) &&
+            strcmp(word->chinese, target->chinese) == 0 &&
+            IsSameBasePos(word->pos, target->pos)) {
+            return 1;
         }
     }
 
-    return 1;
+    return 0;
 }
