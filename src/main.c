@@ -91,7 +91,14 @@ enum {
 
     /* 回合結算成績頁控制項 */
     ID_ROUND_RESTART = 5001,
-    ID_ROUND_TO_VOCAB
+    ID_ROUND_TO_VOCAB,
+
+    /* 錯題回顧清單頁控制項 */
+    ID_WRONG_BACK = 6001,
+    ID_WRONG_COUNT,
+    ID_WRONG_LIST,
+    ID_WRONG_SPEAK,
+    ID_WRONG_HEART
 };
 
 /* 應用程式頁面列舉 */
@@ -99,7 +106,8 @@ typedef enum {
     PAGE_VOCAB = 0,          /* 功能 1：直接看單字庫 (全部 / 不太會的單字) */
     PAGE_CHOICE_ENG_CHT = 1, /* 功能 2：英文選中文 */
     PAGE_CHOICE_CHT_ENG = 2, /* 功能 3：中文選英文 */
-    PAGE_SPELLING       = 3  /* 功能 4：中文拼出英文 */
+    PAGE_SPELLING       = 3, /* 功能 4：中文拼出英文 */
+    PAGE_WRONG_REVIEW   = 4  /* 錯題回顧可捲動清單頁 */
 } AppPage;
 
 /* 全域核心狀態 */
@@ -135,6 +143,10 @@ static int            g_spell_answered       = 0;
 static int            g_spell_last_correct   = 0;
 static int            g_spell_last_word_idx  = -1;
 static WNDPROC        g_origSpellEditProc    = NULL;
+
+/* 錯題回顧頁狀態 */
+static AppPage        g_wrong_return_page    = PAGE_CHOICE_ENG_CHT;
+static int            g_wrong_selected_word  = -1;
 
 /* HiDPI 與全螢幕狀態 */
 static UINT            g_dpi           = 96;
@@ -197,6 +209,11 @@ static HWND g_hSpellSubmit              = NULL;
 static HWND g_hSpellSpeak               = NULL;
 static HWND g_hRoundRestart             = NULL;
 static HWND g_hRoundToVocab             = NULL;
+static HWND g_hWrongBack                = NULL;
+static HWND g_hWrongCount               = NULL;
+static HWND g_hWrongList                = NULL;
+static HWND g_hWrongSpeak               = NULL;
+static HWND g_hWrongHeart               = NULL;
 static ISpVoice* g_pTtsVoice            = NULL;
 
 /* 自繪按鈕滑鼠移入 (Hover) 狀態追蹤 */
@@ -305,6 +322,8 @@ static void ApplyFontsToControls(void) {
     if (g_hVocabCount)     SendMessageW(g_hVocabCount,     WM_SETFONT, (WPARAM)g_fontSmall,  TRUE);
     if (g_hVocabList)      SendMessageW(g_hVocabList,      WM_SETFONT, (WPARAM)g_fontNormal, TRUE);
     if (g_hSpellInput)     SendMessageW(g_hSpellInput,     WM_SETFONT, (WPARAM)g_fontSub,    TRUE);
+    if (g_hWrongCount)     SendMessageW(g_hWrongCount,     WM_SETFONT, (WPARAM)g_fontSmall,  TRUE);
+    if (g_hWrongList)      SendMessageW(g_hWrongList,      WM_SETFONT, (WPARAM)g_fontNormal, TRUE);
     if (g_hStatus)         SendMessageW(g_hStatus,         WM_SETFONT, (WPARAM)g_fontSmall,  TRUE);
 }
 
@@ -513,6 +532,24 @@ static void LayoutControls(HWND hwnd) {
         if (g_hVocabSpeak) {
             int speakW = S(88);
             MoveWindow(g_hVocabSpeak,
+                g_rcVocabDetail.right - S(62) - S(8) - speakW,
+                g_rcVocabDetail.top + S(14),
+                speakW, S(42), TRUE);
+        }
+
+        /* === 錯題回顧清單頁響應式佈局 (共用左右雙欄比例與詳情卡片座標) === */
+        if (g_hWrongList) {
+            int backW  = S(132);
+            int speakW = S(88);
+            MoveWindow(g_hWrongBack,  cardL + inPad, tbY, backW, tbH, TRUE);
+            MoveWindow(g_hWrongCount, cardL + inPad + backW + S(14), tbY,
+                (cardR - inPad) - (cardL + inPad + backW + S(14)), tbH, TRUE);
+            MoveWindow(g_hWrongList,  cardL + inPad, bodyY, listW, bodyH, TRUE);
+            MoveWindow(g_hWrongHeart,
+                g_rcVocabDetail.right - S(62),
+                g_rcVocabDetail.top + S(14),
+                S(48), S(42), TRUE);
+            MoveWindow(g_hWrongSpeak,
                 g_rcVocabDetail.right - S(62) - S(8) - speakW,
                 g_rcVocabDetail.top + S(14),
                 speakW, S(42), TRUE);
@@ -909,41 +946,68 @@ static void SubmitSpellAnswer(HWND hwnd) {
     }
 }
 
-/* 彈出視窗顯示本次測驗錯題清單 */
-static void ShowWrongWordsDialog(HWND hwnd) {
-    wchar_t msg[2048];
-    int i;
-    size_t offset = 0;
+/* 刷新「錯題回顧」可捲動清單頁並保留選取狀態 */
+static void RefreshWrongReviewList(HWND hwnd, int keep_word_index) {
+    wchar_t count_label[128];
+    int i, new_sel = -1;
 
-    if (g_stats.wrong_word_count <= 0) {
-        MessageBoxW(hwnd,
-            L"太棒了！本次練習目前還沒有答錯的單字。",
-            L"本次錯題回顧", MB_OK | MB_ICONINFORMATION);
-        return;
-    }
+    if (!g_hWrongList) return;
 
-    offset += (size_t)swprintf(msg + offset, 2048 - offset,
-        L"本次測驗共答錯 %d 個不重複單字（正確率 %.1f%%）：\n\n",
-        g_stats.wrong_word_count, QuizStats_GetAccuracy(&g_stats));
+    SendMessageW(g_hWrongList, WM_SETREDRAW, FALSE, 0);
+    SendMessageW(g_hWrongList, LB_RESETCONTENT, 0, 0);
 
-    for (i = 0; i < g_stats.wrong_word_count && offset < 1900; ++i) {
-        int idx = g_stats.wrong_word_indices[i];
-        if (idx >= 0 && idx < g_vocab.count) {
-            wchar_t eng_w[MAX_ENG_LEN];
-            wchar_t pos_w[MAX_POS_LEN];
-            wchar_t cht_w[MAX_CHT_LEN];
-            Utf8ToWide(g_vocab.words[idx].english, eng_w, MAX_ENG_LEN);
-            Utf8ToWide(g_vocab.words[idx].pos,     pos_w, MAX_POS_LEN);
-            Utf8ToWide(g_vocab.words[idx].chinese, cht_w, MAX_CHT_LEN);
-            offset += (size_t)swprintf(msg + offset, 2048 - offset,
-                L"%d. %s %s (%s) — %s\n",
-                i + 1,
-                g_vocab.words[idx].is_favorite ? L"[\x2665]" : L"[\x2661]",
-                eng_w, pos_w, cht_w);
+    for (i = 0; i < g_stats.wrong_word_count; ++i) {
+        int word_idx = g_stats.wrong_word_indices[i];
+        if (word_idx >= 0 && word_idx < g_vocab.count) {
+            char row_utf8[320];
+            wchar_t row_wide[320];
+            VocabBank_FormatRow(&g_vocab.words[word_idx], row_utf8, sizeof(row_utf8));
+            Utf8ToWide(row_utf8, row_wide, 320);
+            SendMessageW(g_hWrongList, LB_ADDSTRING, 0, (LPARAM)row_wide);
+            if (word_idx == keep_word_index) {
+                new_sel = i;
+            }
         }
     }
 
-    MessageBoxW(hwnd, msg, L"本次測驗錯題回顧", MB_OK | MB_ICONINFORMATION);
+    SendMessageW(g_hWrongList, WM_SETREDRAW, TRUE, 0);
+    InvalidateRect(g_hWrongList, NULL, TRUE);
+
+    if (g_stats.wrong_word_count > 0) {
+        if (new_sel < 0) new_sel = 0;
+        SendMessageW(g_hWrongList, LB_SETCURSEL, (WPARAM)new_sel, 0);
+        g_wrong_selected_word = g_stats.wrong_word_indices[new_sel];
+    } else {
+        g_wrong_selected_word = -1;
+    }
+
+    if (g_hWrongCount) {
+        swprintf(count_label, 128, L"本次錯題回顧：共 %d 個不重複單字  |  累積正確率 %.1f%%",
+            g_stats.wrong_word_count, QuizStats_GetAccuracy(&g_stats));
+        SetWindowTextW(g_hWrongCount, count_label);
+    }
+
+    if (g_hWrongHeart) {
+        ShowWindow(g_hWrongHeart, (g_current_page == PAGE_WRONG_REVIEW && g_wrong_selected_word >= 0) ? SW_SHOW : SW_HIDE);
+        InvalidateRect(g_hWrongHeart, NULL, TRUE);
+    }
+    if (g_hWrongSpeak) {
+        ShowWindow(g_hWrongSpeak, (g_current_page == PAGE_WRONG_REVIEW && g_wrong_selected_word >= 0) ? SW_SHOW : SW_HIDE);
+        InvalidateRect(g_hWrongSpeak, NULL, TRUE);
+    }
+
+    UpdateHeaderAndStatus();
+    InvalidateRect(hwnd, NULL, FALSE);
+}
+
+/* 顯示或隱藏錯題回顧清單頁控制項 */
+static void ShowWrongControls(int show) {
+    int cmd = show ? SW_SHOW : SW_HIDE;
+    ShowWindow(g_hWrongBack,  cmd);
+    ShowWindow(g_hWrongCount, cmd);
+    ShowWindow(g_hWrongList,  cmd);
+    ShowWindow(g_hWrongHeart, (show && g_wrong_selected_word >= 0) ? SW_SHOW : SW_HIDE);
+    ShowWindow(g_hWrongSpeak, (show && g_wrong_selected_word >= 0) ? SW_SHOW : SW_HIDE);
 }
 
 /* 拼字輸入框子類化：按 Enter 鍵直接送出答案或切換下一題 */
@@ -1169,9 +1233,10 @@ static void DrawOwnerButton(const DRAWITEMSTRUCT* dis) {
     if (pen_width < 1) pen_width = 1;
     text[0] = L'\0';
 
-    if (id == ID_VOCAB_HEART) {
-        int is_fav = (g_vocab_selected_word >= 0 && g_vocab_selected_word < g_vocab.count)
-            ? g_vocab.words[g_vocab_selected_word].is_favorite : 0;
+    if (id == ID_VOCAB_HEART || id == ID_WRONG_HEART) {
+        int target_idx = (id == ID_WRONG_HEART) ? g_wrong_selected_word : g_vocab_selected_word;
+        int is_fav = (target_idx >= 0 && target_idx < g_vocab.count)
+            ? g_vocab.words[target_idx].is_favorite : 0;
         parent_bg = CreateSolidBrush(CLR_SUBCARD_BG);
         own_bg    = 1;
         use_font  = g_fontHeart;
@@ -1245,7 +1310,7 @@ static void DrawOwnerButton(const DRAWITEMSTRUCT* dis) {
         text_clr   = CLR_AMBER;
         use_font   = g_fontNormal;
         GetWindowTextW(dis->hwndItem, text, 280);
-    } else if (id == ID_SPELL_SPEAK || id == ID_VOCAB_SPEAK || id == ID_CHOICE_SPEAK) {
+    } else if (id == ID_SPELL_SPEAK || id == ID_VOCAB_SPEAK || id == ID_CHOICE_SPEAK || id == ID_WRONG_SPEAK) {
         parent_bg  = CreateSolidBrush(CLR_SUBCARD_BG);
         own_bg     = 1;
         use_font   = g_fontSmall;
@@ -1315,7 +1380,7 @@ static void DrawOwnerButton(const DRAWITEMSTRUCT* dis) {
 
     /* 滑鼠移入 (Hover) 變色效果：已批改鎖定的選擇題選項不變色 */
     if (is_hovered && !(id >= ID_CHOICE_OPT_0 && id <= ID_CHOICE_OPT_3 && g_choice_answered)) {
-        if (id == ID_VOCAB_HEART || id == ID_QUIZ_HEART) {
+        if (id == ID_VOCAB_HEART || id == ID_QUIZ_HEART || id == ID_WRONG_HEART) {
             fill_clr   = (fill_clr == CLR_HEART_BG) ? RGB(255, 224, 230) : CLR_HEART_BG;
             border_clr = CLR_HEART_RED;
             text_clr   = CLR_HEART_RED;
@@ -1369,11 +1434,14 @@ static void SwitchPage(HWND hwnd, AppPage page, int only_fav_vocab) {
     g_vocab_only_favorites = only_fav_vocab;
 
     ShowVocabControls(page == PAGE_VOCAB);
+    ShowWrongControls(page == PAGE_WRONG_REVIEW);
     HideAllQuizControls();
     LayoutControls(hwnd);
 
     if (page == PAGE_VOCAB) {
         RefreshVocabList(hwnd, g_vocab_selected_word);
+    } else if (page == PAGE_WRONG_REVIEW) {
+        RefreshWrongReviewList(hwnd, g_wrong_selected_word);
     } else if (page == PAGE_CHOICE_ENG_CHT || page == PAGE_CHOICE_CHT_ENG) {
         ResetRoundState();
         ShowWindow(g_hQuizOnlyFav, SW_SHOW);
@@ -1511,6 +1579,27 @@ static void CreateLayoutControls(HWND hwnd) {
         WS_CHILD | BS_OWNERDRAW,
         0, 0, 176, 44, hwnd, (HMENU)(INT_PTR)ID_ROUND_TO_VOCAB, hInst, NULL);
 
+    /* 錯題回顧清單頁控制項 */
+    g_hWrongBack = CreateWindowW(L"BUTTON", L"\x2190 返回測驗",
+        WS_CHILD | BS_OWNERDRAW,
+        0, 0, 132, 32, hwnd, (HMENU)(INT_PTR)ID_WRONG_BACK, hInst, NULL);
+
+    g_hWrongCount = CreateWindowW(L"STATIC", L"",
+        WS_CHILD | SS_RIGHT | SS_CENTERIMAGE,
+        0, 0, 300, 32, hwnd, (HMENU)(INT_PTR)ID_WRONG_COUNT, hInst, NULL);
+
+    g_hWrongList = CreateWindowExW(WS_EX_CLIENTEDGE, L"LISTBOX", L"",
+        WS_CHILD | WS_VSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT,
+        0, 0, 400, 300, hwnd, (HMENU)(INT_PTR)ID_WRONG_LIST, hInst, NULL);
+
+    g_hWrongHeart = CreateWindowW(L"BUTTON", L"\x2661",
+        WS_CHILD | BS_OWNERDRAW,
+        0, 0, 46, 40, hwnd, (HMENU)(INT_PTR)ID_WRONG_HEART, hInst, NULL);
+
+    g_hWrongSpeak = CreateWindowW(L"BUTTON", L"\xD83D\xDD0A 發音",
+        WS_CHILD | BS_OWNERDRAW,
+        0, 0, 88, 40, hwnd, (HMENU)(INT_PTR)ID_WRONG_SPEAK, hInst, NULL);
+
     g_hStatus = CreateWindowW(L"STATIC", L"",
         WS_CHILD | WS_VISIBLE | SS_LEFT | SS_CENTERIMAGE,
         0, 0, 800, 30, hwnd, (HMENU)(INT_PTR)ID_STATUS_BAR, hInst, NULL);
@@ -1539,14 +1628,17 @@ static void CreateLayoutControls(HWND hwnd) {
     AttachButtonHover(g_hQuizNext);
     AttachButtonHover(g_hRoundRestart);
     AttachButtonHover(g_hRoundToVocab);
+    AttachButtonHover(g_hWrongBack);
+    AttachButtonHover(g_hWrongHeart);
+    AttachButtonHover(g_hWrongSpeak);
 
     ApplyFontsToControls();
     LayoutControls(hwnd);
     RefreshVocabList(hwnd, -1);
 }
 
-/* 繪製功能 1 右側的「單字詳情卡片」 */
-static void PaintVocabDetailCard(HDC hdc) {
+/* 共用右側單字詳情卡片繪製函式 (單字庫頁與錯題回顧頁共用) */
+static void PaintWordDetailCard(HDC hdc, int word_index, const wchar_t* empty_msg) {
     RECT rcDetail = g_rcVocabDetail;
     HBRUSH hSubBrush = CreateSolidBrush(CLR_SUBCARD_BG);
     HPEN   hPen      = CreatePen(PS_SOLID, 1, CLR_CARD_BORDER);
@@ -1563,25 +1655,22 @@ static void PaintVocabDetailCard(HDC hdc) {
 
     SetBkMode(hdc, TRANSPARENT);
 
-    if (g_vocab_selected_word < 0 || g_vocab_selected_word >= g_vocab.count) {
+    if (word_index < 0 || word_index >= g_vocab.count) {
         RECT rcEmpty = {
             rcDetail.left + pad,
             rcDetail.top + (rcDetail.bottom - rcDetail.top) / 3,
             rcDetail.right - pad,
             rcDetail.bottom - pad
         };
-        const wchar_t* msg = g_vocab_only_favorites
-            ? L"目前沒有符合的「不太會的單字」。\n\n提示：在單字庫或測驗題目右上角點擊 ♡ 即可加入！"
-            : L"找不到符合搜尋條件的單字，請嘗試其他關鍵字。";
         SetTextColor(hdc, CLR_TEXT_MUTED);
         SelectObject(hdc, g_fontNormal);
-        DrawTextW(hdc, msg, -1, &rcEmpty, DT_CENTER | DT_WORDBREAK);
+        DrawTextW(hdc, empty_msg, -1, &rcEmpty, DT_CENTER | DT_WORDBREAK);
         SelectObject(hdc, hOldFont);
         return;
     }
 
     {
-        const VocabWord* w = &g_vocab.words[g_vocab_selected_word];
+        const VocabWord* w = &g_vocab.words[word_index];
         wchar_t eng_w[MAX_ENG_LEN];
         wchar_t pos_w[MAX_POS_LEN];
         wchar_t cht_w[MAX_CHT_LEN];
@@ -2065,7 +2154,14 @@ static void PaintMainWindow(HWND hwnd, HDC hdc) {
     /* 3. 依目前頁面繪製內容 */
     switch (g_current_page) {
     case PAGE_VOCAB:
-        PaintVocabDetailCard(hdc);
+        PaintWordDetailCard(hdc, g_vocab_selected_word,
+            g_vocab_only_favorites
+                ? L"目前沒有符合的「不太會的單字」。\n\n提示：在單字庫或測驗題目右上角點擊 ♡ 即可加入！"
+                : L"找不到符合搜尋條件的單字，請嘗試其他關鍵字。");
+        break;
+    case PAGE_WRONG_REVIEW:
+        PaintWordDetailCard(hdc, g_wrong_selected_word,
+            L"太棒了！目前還沒有答錯的單字。\n\n測驗過程中答錯的單字會自動收錄到這裡，方便複習例句與聽發音！");
         break;
     case PAGE_CHOICE_ENG_CHT:
     case PAGE_CHOICE_CHT_ENG:
@@ -2140,6 +2236,23 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 if (g_hVocabSpeak) {
                     ShowWindow(g_hVocabSpeak, SW_SHOW);
                     InvalidateRect(g_hVocabSpeak, NULL, TRUE);
+                }
+                InvalidateRect(hwnd, NULL, FALSE);
+            }
+            return 0;
+        }
+
+        if (id == ID_WRONG_LIST && code == LBN_SELCHANGE) {
+            int sel = (int)SendMessageW(g_hWrongList, LB_GETCURSEL, 0, 0);
+            if (sel >= 0 && sel < g_stats.wrong_word_count) {
+                g_wrong_selected_word = g_stats.wrong_word_indices[sel];
+                if (g_hWrongHeart) {
+                    ShowWindow(g_hWrongHeart, SW_SHOW);
+                    InvalidateRect(g_hWrongHeart, NULL, TRUE);
+                }
+                if (g_hWrongSpeak) {
+                    ShowWindow(g_hWrongSpeak, SW_SHOW);
+                    InvalidateRect(g_hWrongSpeak, NULL, TRUE);
                 }
                 InvalidateRect(hwnd, NULL, FALSE);
             }
@@ -2238,7 +2351,27 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             return 0;
 
         case ID_STATS_WRONG:
-            ShowWrongWordsDialog(hwnd);
+            if (g_current_page != PAGE_WRONG_REVIEW) {
+                g_wrong_return_page = g_current_page;
+            }
+            SwitchPage(hwnd, PAGE_WRONG_REVIEW, 0);
+            return 0;
+
+        case ID_WRONG_BACK:
+            SwitchPage(hwnd, g_wrong_return_page, 0);
+            return 0;
+
+        case ID_WRONG_SPEAK:
+            if (g_wrong_selected_word >= 0 && g_wrong_selected_word < g_vocab.count) {
+                SpeakEnglishWord(g_vocab.words[g_wrong_selected_word].english);
+            }
+            return 0;
+
+        case ID_WRONG_HEART:
+            if (g_wrong_selected_word >= 0 && g_wrong_selected_word < g_vocab.count) {
+                Favorite_Toggle(&g_vocab, g_wrong_selected_word);
+                RefreshWrongReviewList(hwnd, g_wrong_selected_word);
+            }
             return 0;
 
         case ID_SPELL_HINT:
@@ -2309,7 +2442,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
     case WM_CTLCOLORSTATIC: {
         HDC hdcStatic = (HDC)wParam;
         HWND hCtrl    = (HWND)lParam;
-        if (hCtrl == g_hVocabSearchLbl || hCtrl == g_hVocabCount) {
+        if (hCtrl == g_hVocabSearchLbl || hCtrl == g_hVocabCount || hCtrl == g_hWrongCount) {
             SetTextColor(hdcStatic, CLR_TEXT_MUTED);
             SetBkColor(hdcStatic, CLR_CARD_BG);
             return (INT_PTR)g_brushCard;
