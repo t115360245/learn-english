@@ -68,6 +68,7 @@ enum {
     ID_VOCAB_COUNT,
     ID_VOCAB_LIST,
     ID_VOCAB_HEART,
+    ID_VOCAB_SPEAK,
 
     /* 功能 2、3、4、5：測驗共用、選擇題與拼字控制項 */
     ID_QUIZ_ONLY_FAV = 3001,
@@ -75,6 +76,7 @@ enum {
     ID_STATS_WRONG,
     ID_QUIZ_HEART,
     ID_QUIZ_NEXT,
+    ID_CHOICE_SPEAK,
     ID_CHOICE_OPT_0,
     ID_CHOICE_OPT_1,
     ID_CHOICE_OPT_2,
@@ -165,6 +167,7 @@ static HWND g_hVocabSort      = NULL;
 static HWND g_hVocabCount     = NULL;
 static HWND g_hVocabList      = NULL;
 static HWND g_hVocabHeart     = NULL;
+static HWND g_hVocabSpeak     = NULL;
 
 /* 功能 2、3、4、5：測驗頁控制項 */
 static HWND g_hQuizOnlyFav              = NULL;
@@ -172,6 +175,7 @@ static HWND g_hStatsReset               = NULL;
 static HWND g_hStatsWrong               = NULL;
 static HWND g_hQuizHeart                = NULL;
 static HWND g_hQuizNext                 = NULL;
+static HWND g_hChoiceSpeak              = NULL;
 static HWND g_hChoiceOpts[CHOICE_COUNT] = { NULL, NULL, NULL, NULL };
 static HWND g_hSpellInput               = NULL;
 static HWND g_hSpellHint                = NULL;
@@ -484,6 +488,15 @@ static void LayoutControls(HWND hwnd) {
             g_rcVocabDetail.right - S(62),
             g_rcVocabDetail.top + S(14),
             S(48), S(42), TRUE);
+
+        /* 單字詳情卡片右上角：發音按鈕放在愛心按鈕左側 */
+        if (g_hVocabSpeak) {
+            int speakW = S(88);
+            MoveWindow(g_hVocabSpeak,
+                g_rcVocabDetail.right - S(62) - S(8) - speakW,
+                g_rcVocabDetail.top + S(14),
+                speakW, S(42), TRUE);
+        }
     }
 
     /* === 功能 2、3、4、5：測驗頁響應式佈局 === */
@@ -518,6 +531,15 @@ static void LayoutControls(HWND hwnd) {
         g_rcPromptBox.top    = promptY;
         g_rcPromptBox.right  = cardR - inPad;
         g_rcPromptBox.bottom = promptY + promptH;
+
+        /* 功能 2 & 3：題目框右側的英文發音按鈕 */
+        if (g_hChoiceSpeak) {
+            int speakW = S(104);
+            int speakH = S(36);
+            int speakX = g_rcPromptBox.right - S(20) - speakW;
+            int speakY = g_rcPromptBox.top + ((g_rcPromptBox.bottom - g_rcPromptBox.top) - speakH) / 2;
+            MoveWindow(g_hChoiceSpeak, speakX, speakY, speakW, speakH, TRUE);
+        }
 
         /* 功能 2 & 3：2x2 四選一按鈕 */
         optTop  = g_rcPromptBox.bottom + S(18);
@@ -629,6 +651,31 @@ static void UpdateHeaderAndStatus(void) {
     }
 }
 
+/* 判斷選擇題目前是否允許發音：英選中隨時可聽；中選英需作答後才能聽，避免洩漏答案 */
+static int CanSpeakCurrentChoice(void) {
+    if (!g_choice_has_q) return 0;
+    if (g_current_page == PAGE_CHOICE_ENG_CHT) return 1;
+    if (g_current_page == PAGE_CHOICE_CHT_ENG) return g_choice_answered ? 1 : 0;
+    return 0;
+}
+
+/* 依目前題型與作答狀態更新選擇題發音按鈕的啟用狀態與文字 */
+static void UpdateChoiceSpeakButton(void) {
+    int can_speak;
+    if (!g_hChoiceSpeak) return;
+    if (!g_choice_has_q ||
+        (g_current_page != PAGE_CHOICE_ENG_CHT && g_current_page != PAGE_CHOICE_CHT_ENG)) {
+        ShowWindow(g_hChoiceSpeak, SW_HIDE);
+        return;
+    }
+
+    can_speak = CanSpeakCurrentChoice();
+    SetWindowTextW(g_hChoiceSpeak, can_speak ? L"\xD83D\xDD0A 發音" : L"作答後發音");
+    EnableWindow(g_hChoiceSpeak, can_speak ? TRUE : FALSE);
+    ShowWindow(g_hChoiceSpeak, SW_SHOW);
+    InvalidateRect(g_hChoiceSpeak, NULL, TRUE);
+}
+
 /* 載入下一題「功能 2：英文選中文」或「功能 3：中文選英文」 */
 static void LoadNextChoiceQuestion(HWND hwnd) {
     QuizMode mode = (g_current_page == PAGE_CHOICE_CHT_ENG)
@@ -663,12 +710,14 @@ static void LoadNextChoiceQuestion(HWND hwnd) {
         ShowWindow(g_hQuizHeart, SW_SHOW);
         ShowWindow(g_hQuizNext,  SW_SHOW);
         InvalidateRect(g_hQuizHeart, NULL, TRUE);
+        UpdateChoiceSpeakButton();
     } else {
         for (i = 0; i < CHOICE_COUNT; ++i) {
             ShowWindow(g_hChoiceOpts[i], SW_HIDE);
         }
         ShowWindow(g_hQuizHeart, SW_HIDE);
         ShowWindow(g_hQuizNext,  SW_HIDE);
+        UpdateChoiceSpeakButton();
     }
 
     UpdateHeaderAndStatus();
@@ -864,6 +913,10 @@ static void RefreshVocabList(HWND hwnd, int keep_word_index) {
         ShowWindow(g_hVocabHeart, (g_current_page == PAGE_VOCAB && g_vocab_selected_word >= 0) ? SW_SHOW : SW_HIDE);
         InvalidateRect(g_hVocabHeart, NULL, TRUE);
     }
+    if (g_hVocabSpeak) {
+        ShowWindow(g_hVocabSpeak, (g_current_page == PAGE_VOCAB && g_vocab_selected_word >= 0) ? SW_SHOW : SW_HIDE);
+        InvalidateRect(g_hVocabSpeak, NULL, TRUE);
+    }
 
     UpdateHeaderAndStatus();
     InvalidateRect(hwnd, NULL, FALSE);
@@ -879,6 +932,7 @@ static void ShowVocabControls(int show) {
     ShowWindow(g_hVocabCount,     cmd);
     ShowWindow(g_hVocabList,      cmd);
     ShowWindow(g_hVocabHeart,     (show && g_vocab_selected_word >= 0) ? SW_SHOW : SW_HIDE);
+    ShowWindow(g_hVocabSpeak,     (show && g_vocab_selected_word >= 0) ? SW_SHOW : SW_HIDE);
 }
 
 /* 隱藏所有測驗頁專屬控制項 */
@@ -889,6 +943,7 @@ static void HideAllQuizControls(void) {
     ShowWindow(g_hStatsWrong,  SW_HIDE);
     ShowWindow(g_hQuizHeart,   SW_HIDE);
     ShowWindow(g_hQuizNext,    SW_HIDE);
+    ShowWindow(g_hChoiceSpeak, SW_HIDE);
     for (i = 0; i < CHOICE_COUNT; ++i) {
         ShowWindow(g_hChoiceOpts[i], SW_HIDE);
     }
@@ -1003,14 +1058,21 @@ static void DrawOwnerButton(const DRAWITEMSTRUCT* dis) {
         text_clr   = CLR_AMBER;
         use_font   = g_fontNormal;
         GetWindowTextW(dis->hwndItem, text, 280);
-    } else if (id == ID_SPELL_SPEAK) {
+    } else if (id == ID_SPELL_SPEAK || id == ID_VOCAB_SPEAK || id == ID_CHOICE_SPEAK) {
+        int is_disabled = (dis->itemState & ODS_DISABLED) != 0;
         parent_bg  = CreateSolidBrush(CLR_SUBCARD_BG);
         own_bg     = 1;
-        fill_clr   = RGB(239, 246, 255);
-        border_clr = CLR_PRIMARY;
-        text_clr   = CLR_PRIMARY_DARK;
         use_font   = g_fontSmall;
         GetWindowTextW(dis->hwndItem, text, 280);
+        if (is_disabled) {
+            fill_clr   = CLR_SUBCARD_BG;
+            border_clr = CLR_CARD_BORDER;
+            text_clr   = CLR_TEXT_MUTED;
+        } else {
+            fill_clr   = RGB(239, 246, 255);
+            border_clr = CLR_PRIMARY;
+            text_clr   = CLR_PRIMARY_DARK;
+        }
     } else if (id >= ID_CHOICE_OPT_0 && id <= ID_CHOICE_OPT_3) {
         int opt_idx = (int)(id - ID_CHOICE_OPT_0);
         parent_bg   = g_brushCard;
@@ -1186,6 +1248,10 @@ static void CreateLayoutControls(HWND hwnd) {
         WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
         0, 0, 46, 40, hwnd, (HMENU)(INT_PTR)ID_VOCAB_HEART, hInst, NULL);
 
+    g_hVocabSpeak = CreateWindowW(L"BUTTON", L"\xD83D\xDD0A 發音",
+        WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
+        0, 0, 88, 40, hwnd, (HMENU)(INT_PTR)ID_VOCAB_SPEAK, hInst, NULL);
+
     /* 功能 2、3、4、5：測驗頁共用工具列 */
     g_hQuizOnlyFav = CreateWindowW(L"BUTTON", L"",
         WS_CHILD | BS_OWNERDRAW,
@@ -1202,6 +1268,10 @@ static void CreateLayoutControls(HWND hwnd) {
     g_hQuizHeart = CreateWindowW(L"BUTTON", L"",
         WS_CHILD | BS_OWNERDRAW,
         0, 0, 160, 40, hwnd, (HMENU)(INT_PTR)ID_QUIZ_HEART, hInst, NULL);
+
+    g_hChoiceSpeak = CreateWindowW(L"BUTTON", L"\xD83D\xDD0A 發音",
+        WS_CHILD | BS_OWNERDRAW,
+        0, 0, 104, 36, hwnd, (HMENU)(INT_PTR)ID_CHOICE_SPEAK, hInst, NULL);
 
     for (i = 0; i < CHOICE_COUNT; ++i) {
         g_hChoiceOpts[i] = CreateWindowW(L"BUTTON", L"",
@@ -1284,7 +1354,7 @@ static void PaintVocabDetailCard(HDC hdc) {
         int xL = rcDetail.left + pad;
         int xR = rcDetail.right - pad;
         int y  = rcDetail.top + S(16);
-        RECT rcEng  = { xL, y, xR - S(60), y + S(42) };
+        RECT rcEng  = { xL, y, rcDetail.right - S(166), y + S(42) };
         RECT rcMeta = { xL, y + S(46), xR, y + S(70) };
         int  divY   = y + S(78);
         RECT rcCht  = { xL, divY + S(34), xR, divY + S(104) };
@@ -1364,7 +1434,7 @@ static void PaintChoiceQuizPage(HDC hdc) {
 
     {
         RECT rcBox = g_rcPromptBox;
-        RECT rcTxt = { rcBox.left + S(20), rcBox.top + S(12), rcBox.right - S(20), rcBox.bottom - S(12) };
+        RECT rcTxt = { rcBox.left + S(132), rcBox.top + S(12), rcBox.right - S(132), rcBox.bottom - S(12) };
         HBRUSH hBox = CreateSolidBrush(CLR_SUBCARD_BG);
         HPEN   hPen = CreatePen(PS_SOLID, 1, CLR_CARD_BORDER);
         HBRUSH hOldB = (HBRUSH)SelectObject(hdc, hBox);
@@ -1623,6 +1693,10 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                     ShowWindow(g_hVocabHeart, SW_SHOW);
                     InvalidateRect(g_hVocabHeart, NULL, TRUE);
                 }
+                if (g_hVocabSpeak) {
+                    ShowWindow(g_hVocabSpeak, SW_SHOW);
+                    InvalidateRect(g_hVocabSpeak, NULL, TRUE);
+                }
                 InvalidateRect(hwnd, NULL, FALSE);
             }
             return 0;
@@ -1640,6 +1714,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 for (i = 0; i < CHOICE_COUNT; ++i) {
                     InvalidateRect(g_hChoiceOpts[i], NULL, TRUE);
                 }
+                /* 中選英作答完畢後解鎖發音按鈕，讓使用者可聆聽正解單字發音 */
+                UpdateChoiceSpeakButton();
                 InvalidateRect(g_hStatsWrong, NULL, TRUE);
                 UpdateHeaderAndStatus();
                 InvalidateRect(hwnd, NULL, FALSE);
@@ -1672,6 +1748,20 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             if (g_vocab_selected_word >= 0 && g_vocab_selected_word < g_vocab.count) {
                 Favorite_Toggle(&g_vocab, g_vocab_selected_word);
                 RefreshVocabList(hwnd, g_vocab_selected_word);
+            }
+            return 0;
+
+        case ID_VOCAB_SPEAK:
+            if (g_vocab_selected_word >= 0 && g_vocab_selected_word < g_vocab.count) {
+                SpeakEnglishWord(g_vocab.words[g_vocab_selected_word].english);
+            }
+            return 0;
+
+        case ID_CHOICE_SPEAK:
+            if (CanSpeakCurrentChoice() &&
+                g_choice_q.target_word_index >= 0 &&
+                g_choice_q.target_word_index < g_vocab.count) {
+                SpeakEnglishWord(g_vocab.words[g_choice_q.target_word_index].english);
             }
             return 0;
 
